@@ -24,4 +24,4 @@ SOFTWARE.
 Data notice: the standard emission spectra in
 src/fluorcal/data/gardecki_maroncelli_1998_table3.csv are reproduced from
 Table III of J. A. Gardecki and M. Maroncelli, Appl. Spectrosc. 52, 1179-1189
-(1998). Please cite that paper when using them.
+(1998), https://doi.org/10.1366/0003702981945192. Please cite that paper when using them.

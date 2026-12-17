@@ -2,7 +2,7 @@
 
 J. A. Gardecki and M. Maroncelli, "Set of Secondary Emission Standards for
 Calibration of the Spectral Responsivity in Emission Spectroscopy",
-Appl. Spectrosc. 52, 1179-1189 (1998).
+Appl. Spectrosc. 52, 1179-1189 (1998). doi:10.1366/0003702981945192
 
 Table II of the paper gives the solvent, the excitation wavelength and the useful
 emission range (the region where the intensity is above 10 % of the peak) of each

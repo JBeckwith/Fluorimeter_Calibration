@@ -2,7 +2,7 @@
 
 This protocol tells you what to measure, and how, so that `fluorcal` can build your
 fluorimeter's emission correction function. It follows Gardecki & Maroncelli,
-*Appl. Spectrosc.* **52**, 1179 (1998) ("the paper").
+*Appl. Spectrosc.* **52**, 1179 (1998), [doi:10.1366/0003702981945192](https://doi.org/10.1366/0003702981945192) ("the paper").
 
 > **The two rules `fluorcal` enforces**
 >
@@ -202,6 +202,73 @@ Measure its blank the same way, of course.
 * Routinely every 6–12 months. In between, a quick check (e.g. coumarin 153 alone,
   corrected with the existing correction function and compared with its standard
   spectrum) tells you whether the response has drifted.
+
+---
+
+## 8. Spectral representation: wavelength, wavenumber, transition dipole moment
+
+The corrected spectrum from `fluorcal` is a **photon spectrum per unit wavelength**,
+*I(λ)* (photons per nm, like the standard spectra in Table III). That is what the
+correction makes right, but it is not the form in which to interpret a spectrum.
+Band shapes, peak positions, Stokes shifts and comparisons between absorption and
+emission belong on an energy scale, and in the representation that removes the
+frequency factors of the radiation field (Angulo, Grampp & Rosspeintner, 2006):
+
+**1. Wavelength → wavenumber: multiply by λ².** A spectral density must conserve the
+number of photons in a band, *I(ν̃)|dν̃| = I(λ)|dλ|*. With *ν̃ = 10⁷/λ* (λ in nm, ν̃ in
+cm⁻¹), *|dλ/dν̃| = λ²/10⁷*, so
+
+```
+I(ν̃) = I(λ) · λ² / 10⁷        ∝  I(λ) · λ²   (equivalently I(λ) / ν̃²)
+```
+
+Just re-plotting *I(λ)* against *10⁷/λ* without this factor under-weights the red side
+of the band and moves its maximum to higher energy. `fluorcal` applies the factor in
+`to_wavenumber()`, `CorrectedSpectrum.wavenumber()` and the
+`technical_spectrum_per_cm-1_normalised` output column. If a spectrum is in energy
+(power) per unit wavelength instead of photons, convert it to photons first by
+multiplying by λ; the output of `fluorcal` is already in photons.
+
+**2. Wavenumber → transition-dipole-moment (TDM) representation: divide emission by
+ν̃³ and absorption by ν̃.** The photon emission rate at ν̃ is proportional to
+*ν̃³ |M|²* (the Einstein *A* coefficient), and the molar absorption coefficient is
+proportional to *ν̃ |M|²*. Here *M* is the transition dipole moment and the remaining
+factor is the Franck–Condon-weighted line shape. Refractive-index factors are left out
+because they are constant for a given solvent. So
+
+```
+emission:    I(ν̃) / ν̃³   ∝  |M|² × line shape     (I(ν̃) in photons per cm⁻¹)
+absorption:  ε(ν̃) / ν̃    ∝  |M|² × line shape
+```
+
+*Why:* only these quantities reflect the molecule alone. They are what should be
+mirror images of each other, what should cross at the 0–0 energy, and what band-shape
+fits (Gaussian, vibronic progressions), Stokes shifts, solvatochromic shifts and
+reorganisation energies, and comparisons with theory should use. ε is not a density per
+unit interval, so absorption needs no Jacobian: only the ν̃⁻¹ factor. For an emission
+spectrum in energy (not photon) units the TDM factor is ν̃⁻⁴.
+
+| from | to | multiply by |
+|---|---|---|
+| emission *I(λ)*, photons per nm | *I(ν̃)*, photons per cm⁻¹ | λ²  (∝ ν̃⁻²) |
+| emission *I(ν̃)*, photons per cm⁻¹ | TDM representation | ν̃⁻³ |
+| emission *I(λ)*, photons per nm | TDM representation (both steps) | λ²/ν̃³  ∝ λ⁵ |
+| absorption ε(ν̃) | TDM representation | ν̃⁻¹ |
+| emission, energy per nm | photons per nm | λ |
+
+The differences are not cosmetic. For DCM in methanol the emission maximum is at
+15 873 cm⁻¹ if *I(λ)* is just re-plotted, at 15 773 cm⁻¹ per unit wavenumber, and at
+15 528 cm⁻¹ in the TDM representation. That is a 345 cm⁻¹ spread, comparable to many
+of the solvatochromic shifts one sets out to measure.
+
+![The DCM standard spectrum in three representations](figures/spectral_representation.png)
+
+*DCM in methanol (Table III of the paper), normalised, against wavenumber. Made by
+`docs/figures/make_spectral_representation.py`.*
+
+> G. Angulo, G. Grampp and A. Rosspeintner, "Recalling the appropriate representation of
+> electronic spectra", *Spectrochim. Acta A Mol. Biomol. Spectrosc.* **65**, 727–731 (2006),
+> [doi:10.1016/j.saa.2006.01.007](https://doi.org/10.1016/j.saa.2006.01.007).
 
 Next: [USER_GUIDE.md](USER_GUIDE.md) explains how to load these spectra into `fluorcal`
 and how to judge the result.

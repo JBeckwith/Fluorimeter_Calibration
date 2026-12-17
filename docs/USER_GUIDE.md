@@ -305,7 +305,9 @@ points. `fluorcal apply` and the GUI interpolate CF (log-linearly) onto those po
 The output CSV holds the uncorrected and corrected spectrum, its uncertainty, the
 normalised spectrum and the **wavenumber representation**
 (`I(ν̃) = I(λ)·λ²`, normalised), which is what you need for e.g. band-shape analysis or
-Strickler–Berg calculations.
+Strickler–Berg calculations. For the transition-dipole-moment representation
+(`I(ν̃)/ν̃³`; absorption `ε(ν̃)/ν̃`) and why it matters, see section 8 of the
+measurement protocol (Angulo, Grampp & Rosspeintner, 2006).
 
 **Rules for valid use**
 

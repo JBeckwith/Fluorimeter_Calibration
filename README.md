@@ -5,7 +5,7 @@ fluorimeter (310–844 nm) from spectra of the six secondary emission standards 
 
 > J. A. Gardecki and M. Maroncelli, "Set of Secondary Emission Standards for Calibration of
 > the Spectral Responsivity in Emission Spectroscopy", *Appl. Spectrosc.* **52**, 1179–1189
-> (1998).
+> (1998), [doi:10.1366/0003702981945192](https://doi.org/10.1366/0003702981945192).
 
 (tryptophan, α-NPO, TPB, coumarin 153, DCM and LDS 751), and applies it to your own
 spectra. It can be used through a desktop GUI, the command line, or Python.
@@ -169,6 +169,30 @@ See the [user guide](docs/USER_GUIDE.md) for correcting spectra from Python.
 
 The corrected (technical) spectrum is `(sample − blank) × CF(λ)`.
 
+## Spectral representation
+
+The corrected spectrum is in **photons per unit wavelength**, *I(λ)*. To interpret it
+(band shapes, maxima, Stokes shifts, mirror symmetry with absorption), change the
+representation as Angulo, Grampp & Rosspeintner (2006) recommend:
+
+* **wavenumber:** *I(ν̃) = I(λ)·λ²* (the Jacobian of *ν̃ = 10⁷/λ*, which conserves the
+  photon count). `fluorcal` gives this in its output (`wavenumber()`, the `per_cm-1`
+  column).
+* **transition-dipole-moment representation:** emission *I(ν̃)/ν̃³* (so *I(λ)·λ⁵*
+  overall), absorption *ε(ν̃)/ν̃*. These factors divide out the ν̃³ (spontaneous emission)
+  and ν̃ (absorption) dependence of the radiation field, leaving *|M|²* times the line
+  shape. Only in this representation do absorption and emission bands have their
+  intrinsic shape and position.
+
+![DCM standard spectrum in three representations](docs/figures/spectral_representation.png)
+
+For DCM the emission maximum moves by 345 cm⁻¹ between the three representations. See
+section 8 of the [measurement protocol](docs/MEASUREMENT_PROTOCOL.md) for the derivation.
+
+> G. Angulo, G. Grampp and A. Rosspeintner, "Recalling the appropriate representation of
+> electronic spectra", *Spectrochim. Acta A Mol. Biomol. Spectrosc.* **65**, 727–731 (2006),
+> [doi:10.1016/j.saa.2006.01.007](https://doi.org/10.1016/j.saa.2006.01.007).
+
 ## Repository layout
 
 ```
@@ -201,6 +225,6 @@ The standard emission spectra bundled with `fluorcal` (Table III) come from:
 
 > J. A. Gardecki and M. Maroncelli, "Set of Secondary Emission Standards for Calibration of
 > the Spectral Responsivity in Emission Spectroscopy", *Appl. Spectrosc.* **52**, 1179–1189
-> (1998).
+> (1998), [doi:10.1366/0003702981945192](https://doi.org/10.1366/0003702981945192).
 
 Please cite this paper whenever you publish spectra corrected with `fluorcal`.

@@ -760,6 +760,7 @@ class HelpTab(QTextBrowser):
     def __init__(self):
         super().__init__()
         self.setOpenExternalLinks(True)
+        self.setSearchPaths([str(_DOCS)])   # so relative image paths (figures/...) resolve
         parts = []
         for name in ("MEASUREMENT_PROTOCOL.md", "USER_GUIDE.md"):
             p = _DOCS / name

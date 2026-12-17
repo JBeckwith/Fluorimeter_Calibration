@@ -1,4 +1,4 @@
-# Gardecki & Maroncelli, Appl. Spectrosc. 52, 1179 (1998), Table III.
+# Gardecki & Maroncelli, Appl. Spectrosc. 52, 1179 (1998), doi:10.1366/0003702981945192, Table III.
 # Normalised standard emission spectra (technical spectra), photometric units (photons/nm), 2 nm steps.
 standard,wavelength_nm,intensity
 tryptophan,310,0.111
