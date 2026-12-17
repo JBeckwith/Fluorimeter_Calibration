@@ -175,8 +175,9 @@ The corrected spectrum is in **photons per unit wavelength**, *I(λ)*. To interp
 (band shapes, maxima, Stokes shifts, mirror symmetry with absorption), change the
 representation as Angulo, Grampp & Rosspeintner (2006) recommend:
 
-* **wavenumber:** *I(ν̃) = I(λ)·λ²* (the Jacobian of *ν̃ = 10⁷/λ*, which conserves the
-  photon count). `fluorcal` gives this in its output (`wavenumber()`, the `per_cm-1`
+* **wavenumber:** *I(ν̃) = I(λ)·λ²*. A 1 nm step covers *10⁷/λ²* cm⁻¹: 111 cm⁻¹ at
+  300 nm, 28 cm⁻¹ at 600 nm. So photons per nm become photons per cm⁻¹ by
+  multiplying by λ² (up to a constant). `fluorcal` gives this in its output (`wavenumber()`, the `per_cm-1`
   column).
 * **transition-dipole-moment representation:** emission *I(ν̃)/ν̃³* (so *I(λ)·λ⁵*
   overall), absorption *ε(ν̃)/ν̃*. These factors divide out the ν̃³ (spontaneous emission)

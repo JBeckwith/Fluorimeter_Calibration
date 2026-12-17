@@ -214,15 +214,18 @@ Band shapes, peak positions, Stokes shifts and comparisons between absorption an
 emission belong on an energy scale, and in the representation that removes the
 frequency factors of the radiation field (Angulo, Grampp & Rosspeintner, 2006):
 
-**1. Wavelength → wavenumber: multiply by λ².** A spectral density must conserve the
-number of photons in a band, *I(ν̃)|dν̃| = I(λ)|dλ|*. With *ν̃ = 10⁷/λ* (λ in nm, ν̃ in
-cm⁻¹), *|dλ/dν̃| = λ²/10⁷*, so
+**1. Wavelength → wavenumber: multiply by λ².** *I(λ)* counts the photons that fall
+in each 1 nm step. Equal steps in wavelength are not equal steps in energy, though: with
+*ν̃ = 10⁷/λ* (λ in nm, ν̃ in cm⁻¹), 1 nm spans *10⁷/λ²* cm⁻¹. That is 111 cm⁻¹ at
+300 nm, but only 28 cm⁻¹ at 600 nm. To get photons per cm⁻¹, divide the photons in
+each nm by the number of cm⁻¹ that nm covers, i.e. multiply by *λ²/10⁷*:
 
 ```
 I(ν̃) = I(λ) · λ² / 10⁷        ∝  I(λ) · λ²   (equivalently I(λ) / ν̃²)
 ```
 
-Just re-plotting *I(λ)* against *10⁷/λ* without this factor under-weights the red side
+The total number of photons in the band stays the same. Just re-plotting *I(λ)*
+against *10⁷/λ* without this factor under-weights the red side
 of the band and moves its maximum to higher energy. `fluorcal` applies the factor in
 `to_wavenumber()`, `CorrectedSpectrum.wavenumber()` and the
 `technical_spectrum_per_cm-1_normalised` output column. If a spectrum is in energy
@@ -244,8 +247,9 @@ absorption:  ε(ν̃) / ν̃    ∝  |M|² × line shape
 *Why:* only these quantities reflect the molecule alone. They are what should be
 mirror images of each other, what should cross at the 0–0 energy, and what band-shape
 fits (Gaussian, vibronic progressions), Stokes shifts, solvatochromic shifts and
-reorganisation energies, and comparisons with theory should use. ε is not a density per
-unit interval, so absorption needs no Jacobian: only the ν̃⁻¹ factor. For an emission
+reorganisation energies, and comparisons with theory should use. ε is a value at each wavelength, not
+an amount per nm, so absorption needs no λ² factor: ε(ν̃) is just ε(λ) at ν̃ = 10⁷/λ,
+divided by ν̃. For an emission
 spectrum in energy (not photon) units the TDM factor is ν̃⁻⁴.
 
 | from | to | multiply by |

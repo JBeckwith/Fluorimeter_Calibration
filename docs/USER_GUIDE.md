@@ -260,7 +260,7 @@ Any text export works: CSV, tab- or space-separated, with any number of header o
 footer lines (non-numeric lines are skipped). Choose the columns with
 `wavelength_column` / `intensity_column` (0-based). This handles Cary Eclipse files
 with several column pairs. Files in wavenumber can be read with
-`read_spectrum(path, wavelength_unit="cm-1")`, which also applies the λ² Jacobian.
+`read_spectrum(path, wavelength_unit="cm-1")`, which also converts the intensities from per cm⁻¹ to per nm (divides by λ²).
 Wavelengths may be ascending or descending.
 
 **Absorption files** are read the same way (`absorption_loader` in the manifest, the
