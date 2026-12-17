@@ -485,7 +485,8 @@ class CorrectedSpectrum:
 def to_wavenumber(wavelength_nm, intensity_per_nm, normalise: bool = True):
     """Convert a spectrum per unit wavelength into one per unit wavenumber.
 
-    ``I(ν̃) = I(λ) λ² / 10⁷`` (Jacobian of λ → ν̃ = 10⁷/λ). Returned in ascending
+    ``I(ν̃) = I(λ) λ² / 10⁷``: a 1 nm step spans 10⁷/λ² cm⁻¹ (ν̃ = 10⁷/λ), so photons
+    per nm become photons per cm⁻¹ by multiplying by λ²/10⁷. Returned in ascending
     wavenumber order.
     """
     wl = np.asarray(wavelength_nm, dtype=float)
