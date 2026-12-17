@@ -342,9 +342,17 @@ def check_settings_compatible(cf_settings: Mapping | None, settings: Acquisition
                 "polarisers.")
         return rep
     ref = AcquisitionSettings({k: v for k, v in cf_settings.items() if k in RESPONSE_DEFINING_FIELDS})
-    for d in compare_settings(ref, settings, keys=[k for k in RESPONSE_DEFINING_FIELDS if k in ref.values]):
+    both = [k for k in RESPONSE_DEFINING_FIELDS if k in ref.values and k in settings.values]
+    unrecorded = [k for k in RESPONSE_DEFINING_FIELDS if k in ref.values and k not in settings.values]
+    for d in compare_settings(ref, settings, keys=both):
         rep.add(Severity.WARNING, subject,
-                f"Setting differs from the one used to build the correction function -> {d}.")
+                f"Setting differs from the one used to build the correction function -> {d}. "
+                "The correction function is only valid for the settings it was built with.")
+    if unrecorded:
+        rep.add(Severity.INFO, subject,
+                "Not recorded for this spectrum, so not checked: "
+                + ", ".join(f"{k} (correction function: {ref.values[k]})" for k in unrecorded)
+                + ". Make sure they were the same.")
     return rep
 
 

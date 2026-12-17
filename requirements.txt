@@ -1,0 +1,10 @@
+# Runtime dependencies of fluorcal (minimum versions it is tested against).
+# Install with:   pip install -r requirements.txt
+# (or, better, `pip install -e .` which also installs the `fluorcal` command).
+numpy>=1.24
+scipy>=1.10
+matplotlib>=3.7
+PyYAML>=6.0
+PyQt6>=6.5
+# for running the tests
+pytest>=7

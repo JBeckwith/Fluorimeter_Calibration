@@ -164,7 +164,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    return int(args.func(args) or 0)
+    try:
+        return int(args.func(args) or 0)
+    except (FileNotFoundError, ValueError, KeyError) as exc:  # user-facing problems: no traceback
+        print(f"fluorcal: error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

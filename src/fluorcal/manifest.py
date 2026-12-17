@@ -70,9 +70,15 @@ def load_manifest(path: str | Path) -> Calibration:
         shared = dict(entry.get("settings") or {})
         s_load = {**loader, **(smp.get("loader") or {})}
         b_load = {**loader, **(blk.get("loader") or {})}
+        files = {}
+        for role, e, ld in (("sample", smp, s_load), ("blank", blk, b_load)):
+            fp = _resolve(base, e["file"])
+            if not fp.is_file():
+                raise FileNotFoundError(f"{path}: standard '{name}': {role} file not found: {fp}")
+            files[role] = read_spectrum(fp, **ld)
         meas[key] = Measurement(
-            sample=read_spectrum(_resolve(base, smp["file"]), **s_load),
-            blank=read_spectrum(_resolve(base, blk["file"]), **b_load),
+            sample=files["sample"],
+            blank=files["blank"],
             sample_settings=AcquisitionSettings.from_mapping(common, shared, smp.get("settings")),
             blank_settings=AcquisitionSettings.from_mapping(common, shared, blk.get("settings")),
             absorbance_at_excitation=entry.get("absorbance_at_excitation"),
