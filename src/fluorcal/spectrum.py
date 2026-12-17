@@ -89,10 +89,13 @@ class Spectrum:
     def __len__(self) -> int:
         return self.wavelength.size
 
-    def __sub__(self, other: "Spectrum") -> "Spectrum":
+    def minus(self, other: "Spectrum", source: str | None = None) -> "Spectrum":
+        """``self - other`` point by point; the grids must match (no interpolation)."""
         check_same_grid(self, other)
         return Spectrum(self.wavelength.copy(), self.intensity - other.intensity,
-                        source=f"{self.label} - {other.label}")
+                        source=source or f"{self.label} - {other.label}")
+
+    __sub__ = minus
 
 
 _SAME_GRID_ADVICE = ("A blank (pure solvent) must be scanned over the same range, with the same step, "
@@ -198,6 +201,11 @@ class AcquisitionSettings:
                        if v is not None and v != ""}
 
     @classmethod
+    def of(cls, settings) -> "AcquisitionSettings":
+        """``settings`` itself if it already is an AcquisitionSettings, else a new one."""
+        return settings if isinstance(settings, cls) else cls(dict(settings or {}))
+
+    @classmethod
     def from_mapping(cls, *mappings: Mapping[str, Any] | None) -> "AcquisitionSettings":
         """Merge several mappings (later ones win), e.g. common settings + per-file settings."""
         merged: dict[str, Any] = {}
@@ -212,6 +220,11 @@ class AcquisitionSettings:
     @property
     def excitation_nm(self) -> float | None:
         return self.values.get("excitation_nm")
+
+    @property
+    def emission_correction_on(self) -> bool:
+        """True if the instrument's own emission correction is recorded as on (never allowed)."""
+        return str(self.values.get("instrument_emission_correction", "")).lower() in ("on", "true", "yes", "1")
 
     def counts_per_unit(self) -> float | None:
         """Factor converting intensity values to detected photon counts, if knowable.
@@ -276,9 +289,7 @@ class Absorption:
 
     def net(self) -> Spectrum:
         """Solvent-subtracted absorbance, after checking the grids match."""
-        net = self.sample - self.blank
-        net.source = f"{self.sample.label} (solvent-subtracted absorbance)"
-        return net
+        return self.sample.minus(self.blank, f"{self.sample.label} (solvent-subtracted absorbance)")
 
     def at(self, wavelength_nm) -> np.ndarray:
         """Solvent-subtracted absorbance at ``wavelength_nm``; NaN outside the scan."""
@@ -321,10 +332,8 @@ class Measurement:
                 "fluorescence spectrum must be accompanied by a spectrum of the pure solvent "
                 "recorded with identical settings."
             )
-        if not isinstance(self.sample_settings, AcquisitionSettings):
-            self.sample_settings = AcquisitionSettings(dict(self.sample_settings or {}))
-        if not isinstance(self.blank_settings, AcquisitionSettings):
-            self.blank_settings = AcquisitionSettings(dict(self.blank_settings or {}))
+        self.sample_settings = AcquisitionSettings.of(self.sample_settings)
+        self.blank_settings = AcquisitionSettings.of(self.blank_settings)
 
     @classmethod
     def recorded_identically(cls, sample: Spectrum, blank: Spectrum, settings, **kwargs) -> "Measurement":
@@ -332,7 +341,7 @@ class Measurement:
 
         Used by the GUI and command line, where the settings are entered once for both.
         """
-        settings = settings if isinstance(settings, AcquisitionSettings) else AcquisitionSettings(dict(settings))
+        settings = AcquisitionSettings.of(settings)
         return cls(sample, blank, settings, AcquisitionSettings(dict(settings.values)), **kwargs)
 
     def settings_differences(self) -> list[str]:
@@ -350,6 +359,4 @@ class Measurement:
 
     def net(self) -> Spectrum:
         """Blank-subtracted spectrum (sample - blank), after checking the grids match."""
-        net = self.sample - self.blank
-        net.source = f"{self.name or self.sample.label} (blank-subtracted)"
-        return net
+        return self.sample.minus(self.blank, f"{self.name or self.sample.label} (blank-subtracted)")

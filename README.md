@@ -183,7 +183,9 @@ representation as Angulo, Grampp & Rosspeintner (2006) recommend:
   overall), absorption *ε(ν̃)/ν̃*. These factors divide out the ν̃³ (spontaneous emission)
   and ν̃ (absorption) dependence of the radiation field, leaving *|M|²* times the line
   shape. Only in this representation do absorption and emission bands have their
-  intrinsic shape and position.
+  intrinsic shape and position. `fluorcal` computes it: `to_tdm()` (emission),
+  `absorption_to_tdm()`, `CorrectedSpectrum.tdm()`, and the `tdm` column of the
+  corrected CSV.
 
 ![DCM standard spectrum in three representations](docs/figures/spectral_representation.png)
 

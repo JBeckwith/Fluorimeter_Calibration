@@ -9,7 +9,7 @@ from matplotlib.figure import Figure
 
 from .correction import CorrectedSpectrum, CorrectionFunction, to_wavenumber
 from .spectrum import Measurement
-from .standards import STANDARD_ORDER, get_standard
+from .standards import get_standard, in_splice_order
 
 __all__ = ["plot_raw", "plot_correction", "plot_corrected", "STANDARD_COLOURS"]
 
@@ -38,11 +38,8 @@ def plot_raw(measurements: Mapping[str, Measurement], fig: Figure | None = None)
     spectrum compared with the standard's tabulated spectrum; and the solvent-subtracted
     absorption spectra."""
     fig, (ax1, ax2, ax3) = _fig(fig, 3)
-    by_key = {get_standard(k).key: m for k, m in measurements.items()}
-    for k in STANDARD_ORDER:
-        if k not in by_key:
-            continue
-        m, c, std = by_key[k], STANDARD_COLOURS[k], get_standard(k)
+    for k, m in in_splice_order(measurements).items():
+        c, std = STANDARD_COLOURS[k], get_standard(k)
         ax1.plot(m.sample.wavelength, m.sample.intensity, color=c, lw=1.2, label=std.display_name)
         ax1.plot(m.blank.wavelength, m.blank.intensity, color=c, lw=0.9, ls="--")
         try:

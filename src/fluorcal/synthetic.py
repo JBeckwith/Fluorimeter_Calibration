@@ -93,11 +93,26 @@ def simulate_absorption(key: str, rng: np.random.Generator, absorbance_at_excita
     return wl, solution, solvent
 
 
+def _write_four(outdir: Path, stem: str, solvent: str, what: str, fluorescence, absorption) -> list[str]:
+    """Write the four files of one solution: fluorescence of the solution and of the solvent
+    blank, absorption of both. Returns their paths relative to ``outdir``."""
+    from .io import write_spectrum
+
+    (wl, s, b), (wa, a_sol, a_blank) = fluorescence, absorption
+    names = [f"data/{stem}_sample.csv", f"data/{stem}_blank_{solvent}.csv",
+             f"data/{stem}_absorption.csv", f"data/{stem}_absorption_blank_{solvent}.csv"]
+    files = [(wl, "intensity_cps", s, f"SIMULATED fluorescence of {what}"),
+             (wl, "intensity_cps", b, f"SIMULATED {solvent} blank (same settings)"),
+             (wa, "absorbance", a_sol, f"SIMULATED absorption of {what}"),
+             (wa, "absorbance", a_blank, f"SIMULATED absorption of {solvent} (same cuvette)")]
+    for name, (x, column, y, header) in zip(names, files):
+        write_spectrum(outdir / name, {"wavelength_nm": x, column: y}, [header])
+    return names
+
+
 def make_synthetic_dataset(outdir: str | Path, seed: int = 1) -> Path:
     """Write a complete simulated calibration (6 x [fluorescence, fluorescence blank,
     absorption, absorption blank] + manifest). Returns the manifest path."""
-    from .io import write_spectrum
-
     outdir = Path(outdir)
     (outdir / "data").mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(seed)
@@ -123,18 +138,10 @@ def make_synthetic_dataset(outdir: str | Path, seed: int = 1) -> Path:
     ]
     for k in STANDARD_ORDER:
         std = get_standard(k)
-        wl, s, b = simulate_measurement(k, rng)
-        sf, bf = f"data/{k}_sample.csv", f"data/{k}_blank_{std.solvent}.csv"
-        write_spectrum(outdir / sf, {"wavelength_nm": wl, "intensity_cps": s},
-                       [f"SIMULATED {std.full_name} in {std.solvent}, ex {std.excitation_nm:g} nm"])
-        write_spectrum(outdir / bf, {"wavelength_nm": wl, "intensity_cps": b},
-                       [f"SIMULATED {std.solvent} blank, ex {std.excitation_nm:g} nm"])
-        wa, a_sol, a_blank = simulate_absorption(k, rng)
-        af, abf = f"data/{k}_absorption.csv", f"data/{k}_absorption_blank_{std.solvent}.csv"
-        write_spectrum(outdir / af, {"wavelength_nm": wa, "absorbance": a_sol},
-                       [f"SIMULATED absorption of {std.full_name} in {std.solvent}"])
-        write_spectrum(outdir / abf, {"wavelength_nm": wa, "absorbance": a_blank},
-                       [f"SIMULATED absorption of {std.solvent} (same cuvette)"])
+        fluorescence = simulate_measurement(k, rng)
+        sf, bf, af, abf = _write_four(outdir, k, std.solvent,
+                                      f"{std.full_name} in {std.solvent}, ex {std.excitation_nm:g} nm",
+                                      fluorescence, simulate_absorption(k, rng))
         lines += [
             f"  {k}:",
             f"    settings: {{excitation_nm: {std.excitation_nm:g}}}   # sample AND blank",
@@ -149,14 +156,7 @@ def make_synthetic_dataset(outdir: str | Path, seed: int = 1) -> Path:
     manifest.write_text("\n".join(lines))
 
     # A test "unknown" sample: coumarin 153 again, to correct with the result.
-    wl, s, b = simulate_measurement("coumarin153", rng, peak_cps=4e5)
-    write_spectrum(outdir / "data/unknown_sample.csv", {"wavelength_nm": wl, "intensity_cps": s},
-                   ["SIMULATED test sample (coumarin 153 in methanol), ex 400 nm"])
-    write_spectrum(outdir / "data/unknown_blank_methanol.csv", {"wavelength_nm": wl, "intensity_cps": b},
-                   ["SIMULATED methanol blank, ex 400 nm"])
-    wa, a_sol, a_blank = simulate_absorption("coumarin153", rng)
-    write_spectrum(outdir / "data/unknown_absorption.csv", {"wavelength_nm": wa, "absorbance": a_sol},
-                   ["SIMULATED absorption of the test sample"])
-    write_spectrum(outdir / "data/unknown_absorption_blank_methanol.csv",
-                   {"wavelength_nm": wa, "absorbance": a_blank}, ["SIMULATED absorption of methanol"])
+    fluorescence = simulate_measurement("coumarin153", rng, peak_cps=4e5)
+    _write_four(outdir, "unknown", "methanol", "the test sample (coumarin 153 in methanol), ex 400 nm",
+                fluorescence, simulate_absorption("coumarin153", rng))
     return manifest

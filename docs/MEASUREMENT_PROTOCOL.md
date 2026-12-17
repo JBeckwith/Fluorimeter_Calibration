@@ -247,10 +247,15 @@ absorption:  ε(ν̃) / ν̃    ∝  |M|² × line shape
 *Why:* only these quantities reflect the molecule alone. They are what should be
 mirror images of each other, what should cross at the 0–0 energy, and what band-shape
 fits (Gaussian, vibronic progressions), Stokes shifts, solvatochromic shifts and
-reorganisation energies, and comparisons with theory should use. ε is a value at each wavelength, not
-an amount per nm, so absorption needs no λ² factor: ε(ν̃) is just ε(λ) at ν̃ = 10⁷/λ,
-divided by ν̃. For an emission
-spectrum in energy (not photon) units the TDM factor is ν̃⁻⁴.
+reorganisation energies, and comparisons with theory should use. ε is a value at each
+wavelength, not an amount per nm, so absorption needs no λ² factor: ε(ν̃) is just ε(λ)
+at ν̃ = 10⁷/λ, divided by ν̃. For an emission spectrum in energy (not photon) units the
+TDM factor is ν̃⁻⁴.
+
+`fluorcal` computes both: `to_tdm(wavelength, intensity)` for emission (photons per
+nm in, `I(ν̃)/ν̃³` out), `absorption_to_tdm(wavelength, epsilon)` for absorption, and
+`CorrectedSpectrum.tdm()`. The corrected-spectrum CSV has a
+`technical_spectrum_tdm_normalised` column.
 
 | from | to | multiply by |
 |---|---|---|

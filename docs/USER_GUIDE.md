@@ -242,13 +242,11 @@ cf.save("correction_function.csv")
 
 # Correct a spectrum: the blank is mandatory, and the settings must be recorded.
 settings = {**cal.raw["common_settings"], "excitation_nm": 420}
-m = fluorcal.Measurement.recorded_identically(
-    fluorcal.read_spectrum("my_dye.csv"), fluorcal.read_spectrum("my_solvent.csv"), settings,
-    absorption=fluorcal.Absorption(fluorcal.read_spectrum("my_dye_abs.csv"),     # optional
-                                   fluorcal.read_spectrum("my_solvent_abs.csv")),
-)
+m = fluorcal.read_measurement("my_dye.csv", "my_solvent.csv", settings,
+                              abs_sample="my_dye_abs.csv", abs_blank="my_solvent_abs.csv")  # optional
 res = fluorcal.apply_correction(m, fluorcal.CorrectionFunction.load("correction_function.csv"))
 nu, i_nu = res.wavenumber()        # spectrum per unit wavenumber
+nu, i_tdm = res.tdm()              # transition-dipole-moment representation, I(ν̃)/ν̃³
 res.save("my_dye_corrected.csv")
 ```
 
@@ -305,9 +303,11 @@ points. `fluorcal apply` and the GUI interpolate CF (log-linearly) onto those po
 The output CSV holds the uncorrected and corrected spectrum, its uncertainty, the
 normalised spectrum and the **wavenumber representation**
 (`I(ν̃) = I(λ)·λ²`, normalised), which is what you need for e.g. band-shape analysis or
-Strickler–Berg calculations. For the transition-dipole-moment representation
-(`I(ν̃)/ν̃³`; absorption `ε(ν̃)/ν̃`) and why it matters, see section 8 of the
-measurement protocol (Angulo, Grampp & Rosspeintner, 2006).
+Strickler–Berg calculations, and the **transition-dipole-moment representation**
+(`I(ν̃)/ν̃³`, normalised; column `technical_spectrum_tdm_normalised`), which is what
+band shapes and peak positions should be compared in. For absorption use
+`fluorcal.absorption_to_tdm(wavelength, epsilon)` (`ε(ν̃)/ν̃`). Why: see section 8 of
+the measurement protocol (Angulo, Grampp & Rosspeintner, 2006).
 
 **Rules for valid use**
 

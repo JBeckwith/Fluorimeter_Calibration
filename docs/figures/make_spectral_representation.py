@@ -58,21 +58,21 @@ def main() -> None:
     nu = 1e7 / wl                                         # cm^-1
 
     nut = r"\tilde{\nu}"
-    curves = [
+    curves = [   # (label, wavenumber, intensity, style)
         (rf"$I(\lambda)$ simply re-plotted against ${nut}$ (wrong: no $\lambda^2$ factor)",
-         i_wl, dict(color="0.55", ls="--")),
+         nu, i_wl, dict(color="0.55", ls="--")),
         (rf"$I({nut}) = I(\lambda)\cdot\lambda^2$   (photons per cm$^{{-1}}$)",
-         i_wl * wl**2, dict(color="C0")),
+         *fluorcal.to_wavenumber(wl, i_wl), dict(color="C0")),
         (rf"$I({nut})/{nut}^3$   (transition-dipole-moment representation)",
-         i_wl * wl**2 / nu**3, dict(color="C3")),
+         *fluorcal.to_tdm(wl, i_wl), dict(color="C3")),
     ]
 
     fig, ax = plt.subplots(figsize=(7.0, 5.0), constrained_layout=True)
-    for label, y, st in curves:
+    for label, x, y, st in curves:
         y = y / y.max()
         k = int(np.argmax(y))
-        ax.plot(nu / 1e3, y, lw=2, label=f"{label}:  peak {nu[k]:,.0f} cm$^{{-1}}$", **st)
-        ax.plot(nu[k] / 1e3, 1.0, "o", ms=5, color=st["color"])
+        ax.plot(x / 1e3, y, lw=2, label=f"{label}:  peak {x[k]:,.0f} cm$^{{-1}}$", **st)
+        ax.plot(x[k] / 1e3, 1.0, "o", ms=5, color=st["color"])
     ax.set_xlabel(rf"Wavenumber ${nut}$ / 10$^3$ cm$^{{-1}}$")
     ax.set_ylabel("Normalised intensity")
     ax.set_ylim(0, 1.05)

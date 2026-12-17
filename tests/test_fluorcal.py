@@ -11,7 +11,7 @@ from fluorcal import (
     Spectrum, apply_correction, build_correction_function, get_standard, load_manifest,
 )
 from fluorcal.cli import main as cli_main
-from fluorcal.io import read_spectrum
+from fluorcal.io import read_measurement, read_spectrum
 from fluorcal.synthetic import make_synthetic_dataset, simulate_absorption, simulate_measurement, true_response
 from fluorcal.standards import STANDARD_ORDER
 
@@ -32,9 +32,25 @@ def cf(cal):
     return build_correction_function(cal.measurements)
 
 
+def _worst_deviation(cf) -> float:
+    """Largest relative deviation of ``cf`` from the simulated truth (shape only), 310-780 nm."""
+    r = cf.cf * true_response(cf.wavelength)
+    core = (cf.wavelength >= 310) & (cf.wavelength <= 780)
+    return float(np.max(np.abs(r[core] / np.median(r) - 1)))
+
+
 SETTINGS = dict(excitation_slit_nm=2, emission_slit_nm=2, integration_time_s=0.5, n_scans=1,
                 intensity_units="cps", signal_mode="S1/R1", instrument_emission_correction="off",
                 excitation_polariser="none", emission_polariser="none")
+
+
+@pytest.fixture(scope="module")
+def corrected(dataset, cf):
+    """The simulated test sample (coumarin 153), corrected with ``cf``."""
+    d = dataset.parent / "data"
+    m = read_measurement(d / "unknown_sample.csv", d / "unknown_blank_methanol.csv",
+                         {**SETTINGS, "excitation_nm": 400}, name="unknown")
+    return apply_correction(m, cf, crop=True)
 
 
 def _absorption(key, rng, a_ex=0.04):
@@ -73,11 +89,7 @@ def test_raman_position():
 
 # --------------------------------------------------------------------------- recovery
 def test_recovers_true_response(cf):
-    truth = 1 / true_response(cf.wavelength)
-    ratio = cf.cf / truth
-    ratio /= np.median(ratio)
-    core = (cf.wavelength >= 310) & (cf.wavelength <= 780)
-    assert np.max(np.abs(ratio[core] - 1)) < 0.02
+    assert _worst_deviation(cf) < 0.02
     assert cf.report.ok and not cf.report.warnings
     assert cf.cf.min() == pytest.approx(1.0)
     assert cf.range == (310, 844)
@@ -86,12 +98,7 @@ def test_recovers_true_response(cf):
 
 
 def test_empirical_noise_model(cal):
-    cf2 = build_correction_function(cal.measurements, noise_model="empirical")
-    truth = 1 / true_response(cf2.wavelength)
-    r = cf2.cf / truth
-    r /= np.median(r)
-    core = (cf2.wavelength >= 310) & (cf2.wavelength <= 780)
-    assert np.max(np.abs(r[core] - 1)) < 0.03
+    assert _worst_deviation(build_correction_function(cal.measurements, noise_model="empirical")) < 0.03
 
 
 def test_independent_of_relative_brightness():
@@ -99,12 +106,7 @@ def test_independent_of_relative_brightness():
     rng = np.random.default_rng(0)
     peaks = dict(zip(STANDARD_ORDER, [2e5, 9e5, 5e5, 1.5e6, 3e5, 6e5]))
     meas = {k: _meas(k, rng, peak_cps=peaks[k]) for k in STANDARD_ORDER}
-    cfa = build_correction_function(meas)
-    truth = 1 / true_response(cfa.wavelength)
-    r = cfa.cf / truth
-    r /= np.median(r)
-    core = (cfa.wavelength >= 310) & (cfa.wavelength <= 780)
-    assert np.max(np.abs(r[core] - 1)) < 0.02
+    assert _worst_deviation(build_correction_function(meas)) < 0.02
 
 
 def test_different_grids_per_standard():
@@ -114,12 +116,8 @@ def test_different_grids_per_standard():
     assert np.allclose(np.diff(cfa.wavelength), 1.0)
 
 
-def test_apply_recovers_standard_shape(dataset, cf):
-    d = dataset.parent / "data"
-    st = AcquisitionSettings({**SETTINGS, "excitation_nm": 400})
-    m = Measurement(read_spectrum(d / "unknown_sample.csv"), read_spectrum(d / "unknown_blank_methanol.csv"),
-                    st, AcquisitionSettings(dict(st.values)), name="unknown")
-    res = apply_correction(m, cf, crop=True)
+def test_apply_recovers_standard_shape(corrected):
+    res = corrected
     std = get_standard("coumarin153")
     sel = (res.wavelength >= 486) & (res.wavelength <= 678)
     ref = std(res.wavelength[sel])
@@ -360,20 +358,6 @@ def test_apply_with_no_overlap_reports_why(cf):
         apply_correction(m, cf, crop=True)
 
 
-def test_corrected_csv_rows_are_consistent(tmp_path, dataset, cf):
-    import csv
-
-    d = dataset.parent / "data"
-    m = Measurement.recorded_identically(read_spectrum(d / "unknown_sample.csv"),
-                                         read_spectrum(d / "unknown_blank_methanol.csv"),
-                                         {**SETTINGS, "excitation_nm": 400})
-    out = tmp_path / "corr.csv"
-    apply_correction(m, cf, crop=True).save(out)
-    rows = list(csv.DictReader(line for line in out.read_text().splitlines() if not line.startswith("#")))
-    for r in rows:
-        assert float(r["wavenumber_cm-1"]) == pytest.approx(1e7 / float(r["wavelength_nm"]), rel=1e-6)
-
-
 # --------------------------------------------------------------------------- absorption spectra
 def _std_set(seed=10, **overrides):
     rng = np.random.default_rng(seed)
@@ -505,3 +489,74 @@ def test_manifest_records_resolved_paths(dataset):
     for paths in cal.files.values():
         assert set(paths) == {"sample", "blank", "abs_sample", "abs_blank"}
         assert all(p.is_file() for p in paths.values())
+
+
+# --------------------------------------------------------------------------- spectral representation
+def test_to_tdm_is_lambda_to_the_fifth():
+    rng = np.random.default_rng(3)
+    wl = np.linspace(400, 800, 201)
+    i = rng.uniform(0.1, 1.0, wl.size)
+    nu, tdm = fluorcal.to_tdm(wl, i)
+    ref = (i * wl**5)[::-1]
+    assert np.all(np.diff(nu) > 0)
+    np.testing.assert_allclose(tdm, ref / ref.max(), rtol=1e-12)
+
+
+def test_to_tdm_inverts_the_pys3m_forward_model():
+    # pyS3M models emission as a band g(ν̃) in the TDM representation and renders it as
+    # I(λ) = g(ν̃)·ν̃³/λ²; to_tdm must recover g exactly.
+    wl = np.linspace(500, 800, 301)
+    nu = 1e7 / wl
+    g = np.exp(-0.5 * ((nu - 16000) / 900) ** 2)
+    nu_out, g_out = fluorcal.to_tdm(wl, g * nu**3 / wl**2)
+    np.testing.assert_allclose(nu_out, nu[::-1])
+    np.testing.assert_allclose(g_out, (g / g.max())[::-1], rtol=1e-10)
+
+
+def test_representations_move_the_dcm_maximum():
+    std = get_standard("DCM")
+    wl, i = std.wavelength_nm, std.intensity
+    naive = 1e7 / wl[np.argmax(i)]
+    nu, inu = fluorcal.to_wavenumber(wl, i)
+    nut, itdm = fluorcal.to_tdm(wl, i)
+    per_cm, tdm = nu[np.argmax(inu)], nut[np.argmax(itdm)]
+    assert naive > per_cm > tdm                 # each step moves the peak to the red
+    assert naive - tdm == pytest.approx(345, abs=5)   # the value quoted in the docs
+
+
+def test_absorption_to_tdm_divides_by_wavenumber_only():
+    wl = np.array([300.0, 400.0, 500.0])
+    eps = np.array([1.0, 2.0, 3.0])
+    nu, a = fluorcal.absorption_to_tdm(wl, eps, normalise=False)
+    np.testing.assert_allclose(nu, 1e7 / wl[::-1])
+    np.testing.assert_allclose(a, (eps / (1e7 / wl))[::-1])
+
+
+def test_corrected_csv_columns_are_consistent(tmp_path, corrected):
+    import csv
+
+    out = tmp_path / "corr.csv"
+    corrected.save(out)
+    rows = list(csv.DictReader(line for line in out.read_text().splitlines() if not line.startswith("#")))
+    col = {k: np.array([float(r[k]) for r in rows]) for k in rows[0]}
+    nu, per_cm, tdm = col["wavenumber_cm-1"], col["technical_spectrum_per_cm-1_normalised"], \
+        col["technical_spectrum_tdm_normalised"]
+    np.testing.assert_allclose(nu, 1e7 / col["wavelength_nm"], rtol=1e-6)   # one point per row
+    ok = per_cm > 0.05
+    ratio = tdm[ok] / (per_cm[ok] / nu[ok] ** 3)
+    np.testing.assert_allclose(ratio, ratio[0], rtol=1e-4)
+    assert np.nanmax(tdm) == pytest.approx(1)
+
+
+def test_read_measurement_needs_both_absorption_spectra(dataset):
+    from fluorcal import MissingAbsorptionError
+
+    d = dataset.parent / "data"
+    args = (d / "unknown_sample.csv", d / "unknown_blank_methanol.csv", {**SETTINGS, "excitation_nm": 400})
+    with pytest.raises(MissingAbsorptionError):
+        read_measurement(*args, abs_sample=d / "unknown_absorption.csv")
+    with pytest.raises(ValueError):
+        read_measurement(*args, abs_blank=d / "unknown_absorption_blank_methanol.csv")
+    m = read_measurement(*args, abs_sample=d / "unknown_absorption.csv",
+                         abs_blank=d / "unknown_absorption_blank_methanol.csv")
+    assert m.absorbance_at_excitation == pytest.approx(0.04, abs=0.005)

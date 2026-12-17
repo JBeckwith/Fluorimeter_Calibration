@@ -145,7 +145,7 @@ def validate_measurement(m: Measurement, subject: str | None = None,
         rep.add(Severity.ERROR, subj,
                 f"Sample and blank were not recorded with the same settings -> {d}. Re-measure "
                 "the blank with exactly the sample's settings (or correct the record).")
-    if str(m.sample_settings.get("instrument_emission_correction", "")).lower() in ("on", "true", "yes", "1"):
+    if m.sample_settings.emission_correction_on:
         rep.add(Severity.ERROR, subj,
                 "The instrument's built-in emission correction was ON. Spectra used to build "
                 "(or to be corrected by) this correction function must be the raw, "
@@ -311,14 +311,13 @@ def _check_overlaps(resolved: Mapping[str, Measurement], present: list[str],
     """Both scans of each adjacent pair must have points in their common overlap."""
     for lower, upper in zip(present, present[1:]):
         wl_a, wl_b = resolved[lower].sample.wavelength, resolved[upper].sample.wavelength
-        lo = max(get_standard(upper).useful_range_nm[0], wl_a[0], wl_b[0])
-        hi = min(get_standard(lower).useful_range_nm[1], wl_a[-1], wl_b[-1])
-        n = min(int(np.sum((wl_a >= lo) & (wl_a <= hi))), int(np.sum((wl_b >= lo) & (wl_b <= hi))))
+        ov_lo, ov_hi = get_standard(upper).useful_range_nm[0], get_standard(lower).useful_range_nm[1]
+        lo, hi = max(ov_lo, wl_a[0], wl_b[0]), min(ov_hi, wl_a[-1], wl_b[-1])
+        n = min(int(np.sum((wl >= lo) & (wl <= hi))) for wl in (wl_a, wl_b))
         if n < min_points:
             rep.add(Severity.ERROR, f"{lower}/{upper} overlap",
                     f"The two scans share only {max(n, 0)} points inside their spectral overlap "
-                    f"({get_standard(upper).useful_range_nm[0]:g}-"
-                    f"{get_standard(lower).useful_range_nm[1]:g} nm); at least {min_points} are "
+                    f"({ov_lo:g}-{ov_hi:g} nm); at least {min_points} are "
                     "needed to splice them. Extend the scans across the whole overlap.")
 
 

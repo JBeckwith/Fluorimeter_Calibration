@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import html
-import json
 import traceback
 from pathlib import Path
 
@@ -20,10 +19,10 @@ from PyQt6.QtWidgets import (
 
 from .. import __version__
 from ..correction import CorrectionFunction, apply_correction, build_correction_function
-from ..io import read_spectrum
+from ..io import corrected_name, read_measurement
 from ..manifest import load_manifest, save_manifest
 from ..plotting import plot_corrected, plot_correction, plot_raw
-from ..spectrum import Absorption, Measurement
+from ..spectrum import Measurement
 from ..standards import STANDARD_ORDER, get_standard
 from ..validation import CalibrationError, Severity, ValidationReport, validate_standard_set
 
@@ -54,14 +53,11 @@ class PlotTab(QWidget):
 
 
 def _report_html(rep: ValidationReport, extra: str = "") -> str:
-    rows = []
-    for sev in (Severity.ERROR, Severity.WARNING, Severity.INFO):
-        for i in rep.issues:
-            if i.severity is sev:
-                rows.append(f"<p style='color:{_SEV_COLOUR[sev]}'><b>{sev.name}</b> – "
-                            f"<i>{html.escape(i.subject)}</i>: {html.escape(i.message)}</p>")
-    if not rows:
-        rows.append("<p style='color:#1B7F3B'><b>No issues found.</b></p>")
+    """The issues, errors first, coloured by severity; then ``extra`` as preformatted text."""
+    rows = [f"<p style='color:{_SEV_COLOUR[i.severity]}'><b>{i.severity.name}</b> – "
+            f"<i>{html.escape(i.subject)}</i>: {html.escape(i.message)}</p>"
+            for i in sorted(rep.issues, key=lambda i: -i.severity)]
+    rows = rows or ["<p style='color:#1B7F3B'><b>No issues found.</b></p>"]
     return "".join(rows) + (f"<pre>{html.escape(extra)}</pre>" if extra else "")
 
 
@@ -153,6 +149,11 @@ class ColumnsBox(QGroupBox):
             self._spins[kind] = (wl, sig)
         grid.setColumnStretch(5, 1)
 
+    def loaders(self) -> dict:
+        """``loader`` / ``absorption_loader`` keyword arguments for :func:`read_measurement`."""
+        return dict(loader=self.loader("fluorescence"),
+                    absorption_loader=self.loader("absorption") if "absorption" in self._spins else None)
+
     def loader(self, kind: str = "fluorescence") -> dict:
         """Keyword arguments for :func:`read_spectrum`."""
         wl, sig = self._spins[kind]
@@ -224,11 +225,9 @@ def _number_field(text: str = "", placeholder: str = "") -> QLineEdit:
     return w
 
 
-def _opt_float(edit: QLineEdit):
+def _opt_float(edit: QLineEdit) -> float | None:
     t = edit.text().strip()
-    if not t:
-        return None
-    return float(t)
+    return float(t) if t else None
 
 
 class SettingsForm(QGroupBox):
@@ -245,8 +244,7 @@ class SettingsForm(QGroupBox):
         self.ex_slit = _dspin(2.0, 0.1, 30, " nm")
         self.em_slit = _dspin(2.0, 0.1, 30, " nm")
         self.int_time = _dspin(0.5, 0.001, 100, " s", 3)
-        self.n_scans = QSpinBox()
-        self.n_scans.setRange(1, 1000)
+        self.n_scans = _scans_spin()
         self.units = QComboBox()
         self.units.addItems(["cps", "counts", "a.u."])
         self.signal_mode = QLineEdit("S1/R1")
@@ -306,6 +304,12 @@ class SettingsForm(QGroupBox):
                 w.setText("" if cs[key] is None else str(cs[key]))
 
 
+def _scans_spin() -> QSpinBox:
+    w = QSpinBox()
+    w.setRange(1, 1000)
+    return w
+
+
 def _dspin(val, lo, hi, suffix="", dec=2) -> QDoubleSpinBox:
     w = QDoubleSpinBox()
     w.setRange(lo, hi)
@@ -358,13 +362,12 @@ class BuildTab(QWidget):
         for r, k in enumerate(STANDARD_ORDER, start=1):
             s = get_standard(k)
             lo, hi = s.useful_range_nm
-            name = QLabel(get_standard(k).display_name)
+            name = QLabel(s.display_name)
             name.setToolTip(f"{s.full_name}\nScan at least {lo - 10:g}–{hi + 10:g} nm\nCAS {s.cas}")
             per = {"excitation_nm": _dspin(s.excitation_nm, 200, 900, "", 1),
                    "excitation_slit_nm": _dspin(2.0, 0.1, 30, ""),
                    "integration_time_s": _dspin(0.5, 0.001, 100, "", 3),
-                   "n_scans": QSpinBox()}
-            per["n_scans"].setRange(1, 1000)
+                   "n_scans": _scans_spin()}
             for w in per.values():
                 w.setMaximumWidth(80)
             files = {role: FileField(win) for role, _ in _FILE_ROLES}
@@ -486,15 +489,11 @@ class BuildTab(QWidget):
                                 "solution, and of the pure solvent. Missing:\n\n• " + "\n• ".join(missing))
             return None
         common = self.common_settings()
-        load, abs_load = self.columns.loader("fluorescence"), self.columns.loader("absorption")
-        meas = {}
-        for k, r in self.rows.items():
-            absorption = Absorption(read_spectrum(r["abs_sample"].path(), **abs_load),
-                                    read_spectrum(r["abs_blank"].path(), **abs_load))
-            meas[k] = Measurement.recorded_identically(
-                read_spectrum(r["sample"].path(), **load), read_spectrum(r["blank"].path(), **load),
-                {**common, **self.standard_settings(k)}, absorption=absorption, name=k)
-        return meas
+        return {k: read_measurement(r["sample"].path(), r["blank"].path(),
+                                    {**common, **self.standard_settings(k)},
+                                    abs_sample=r["abs_sample"].path(), abs_blank=r["abs_blank"].path(),
+                                    name=k, **self.columns.loaders())
+                for k, r in self.rows.items()}
 
     def _guard(self, fn):
         try:
@@ -542,17 +541,13 @@ class BuildTab(QWidget):
         d = QFileDialog.getExistingDirectory(self, "Folder for results", self.win.last_dir())
         if not d:
             return
-        out = Path(d)
-        self.cf.save(out / "correction_function.csv")
-        rep = self.cf.report_dict()
-        rep.update(operator=self.operator.text(), date=self.date.text(), notes=self.notes.text(),
-                   manifest=self.manifest_dict())
-        (out / "calibration_report.json").write_text(json.dumps(rep, indent=2, default=str))
         doc = self.manifest_dict()
+        out = self.cf.save_results(d, {"raw_spectra.png": self.raw_plot.figure,
+                                       "correction_function.png": self.cf_plot.figure},
+                                   operator=self.operator.text(), date=self.date.text(),
+                                   notes=self.notes.text(), manifest=doc)
         doc["common_settings"].update(CONFIRMED_SETTINGS)  # confirmed before building
         save_manifest(out / "calibration.yaml", doc)
-        self.raw_plot.figure.savefig(out / "raw_spectra.png", dpi=150)
-        self.cf_plot.figure.savefig(out / "correction_function.png", dpi=150)
         QMessageBox.information(self, "Saved", f"Saved correction_function.csv, calibration_report.json, "
                                 f"calibration.yaml and figures to\n{out}")
 
@@ -601,8 +596,7 @@ class BuildTab(QWidget):
         self.max_lin.setText("" if opts.get("max_linear_signal") is None else str(opts["max_linear_signal"]))
         msg = f"<p>Loaded <code>{html.escape(str(path))}</code>.</p>"
         corrected = [get_standard(k).display_name for k, m in cal.measurements.items()
-                     if str(m.sample_settings.get("instrument_emission_correction", "off")).lower()
-                     in ("on", "true", "yes", "1")]
+                     if m.sample_settings.emission_correction_on]
         if corrected:
             msg += ("<p style='color:#B00020'><b>This manifest records the instrument's own emission "
                     "correction as ON for: " + html.escape(", ".join(corrected)) + ". Those spectra "
@@ -723,15 +717,10 @@ class ApplyTab(QWidget):
         if not confirm_measured_same_way(self):
             return
         try:
-            load, abs_load = self.columns.loader("fluorescence"), self.columns.loader("absorption")
-            s = {**self.settings.values(), **CONFIRMED_SETTINGS, "excitation_nm": self.ex.value()}
-            absorption = None
-            if self.abs_sample.path():
-                absorption = Absorption(read_spectrum(self.abs_sample.path(), **abs_load),
-                                        read_spectrum(self.abs_blank.path(), **abs_load))
-            m = Measurement.recorded_identically(read_spectrum(self.sample.path(), **load),
-                                                 read_spectrum(self.blank.path(), **load), s,
-                                                 absorption=absorption, name=Path(self.sample.path()).stem)
+            m = read_measurement(self.sample.path(), self.blank.path(),
+                                 {**self.settings.values(), **CONFIRMED_SETTINGS, "excitation_nm": self.ex.value()},
+                                 abs_sample=self.abs_sample.path(), abs_blank=self.abs_blank.path(),
+                                 name=Path(self.sample.path()).stem, **self.columns.loaders())
             self.result = apply_correction(m, self.cf, crop=self.crop.isChecked())
             self.report.setHtml(_report_html(self.result.report))
             self.replot()
@@ -749,8 +738,8 @@ class ApplyTab(QWidget):
     def save(self):
         if self.result is None:
             return
-        default = str(Path(self.sample.path()).with_name(Path(self.sample.path()).stem + "_corrected.csv"))
-        path, _ = QFileDialog.getSaveFileName(self, "Save corrected spectrum", default, "CSV (*.csv)")
+        path, _ = QFileDialog.getSaveFileName(self, "Save corrected spectrum",
+                                              str(corrected_name(self.sample.path())), "CSV (*.csv)")
         if path:
             self.result.save(path)
             self.plot.figure.savefig(Path(path).with_suffix(".png"), dpi=150)

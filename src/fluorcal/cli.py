@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import inspect
-import json
 import sys
 from pathlib import Path
 
@@ -45,9 +44,14 @@ def _cmd_demo(args) -> int:
     return 0
 
 
-def _cmd_build(args) -> int:
+def _use_agg() -> None:
+    """Draw figures off-screen (no display needed)."""
     import matplotlib
     matplotlib.use("Agg")
+
+
+def _cmd_build(args) -> int:
+    _use_agg()
     from .correction import build_correction_function
     from .manifest import load_manifest
     from .plotting import plot_correction, plot_raw
@@ -64,8 +68,6 @@ def _cmd_build(args) -> int:
     if unknown:
         print(f"Unknown option(s) in manifest: {', '.join(sorted(unknown))}", file=sys.stderr)
         return 2
-    out = Path(args.output or Path(args.manifest).with_name("fluorcal_output"))
-    out.mkdir(parents=True, exist_ok=True)
     try:
         cf = build_correction_function(cal.measurements, instrument=cal.instrument, **opts)
     except CalibrationError as exc:
@@ -75,24 +77,20 @@ def _cmd_build(args) -> int:
     print(cf.report.format())
     print()
     print(cf.summary())
-    cf.save(out / "correction_function.csv")
-    rep = cf.report_dict()
-    rep["manifest"] = str(Path(args.manifest).resolve())
-    rep["operator"], rep["date"], rep["notes"] = cal.operator, cal.date, cal.notes
-    (out / "calibration_report.json").write_text(json.dumps(rep, indent=2, default=str))
-    plot_raw(cal.measurements).savefig(out / "raw_spectra.png", dpi=150)
-    plot_correction(cf).savefig(out / "correction_function.png", dpi=150)
+    out = cf.save_results(args.output or Path(args.manifest).with_name("fluorcal_output"),
+                          {"raw_spectra.png": plot_raw(cal.measurements),
+                           "correction_function.png": plot_correction(cf)},
+                          manifest=str(Path(args.manifest).resolve()),
+                          operator=cal.operator, date=cal.date, notes=cal.notes)
     print(f"\nSaved correction_function.csv, calibration_report.json and figures to {out}")
     return 0
 
 
 def _cmd_apply(args) -> int:
-    import matplotlib
-    matplotlib.use("Agg")
+    _use_agg()
     from .correction import CorrectionFunction, apply_correction
-    from .io import read_spectrum
+    from .io import corrected_name, read_measurement
     from .plotting import plot_corrected
-    from .spectrum import Absorption, Measurement
     from .validation import CalibrationError
 
     if bool(args.abs_sample) != bool(args.abs_blank):
@@ -100,7 +98,6 @@ def _cmd_apply(args) -> int:
               "spectrum), or neither", file=sys.stderr)
         return 2
     cf = CorrectionFunction.load(args.cf)
-    load = dict(wavelength_column=args.wavelength_column, intensity_column=args.intensity_column)
     settings = {}
     if args.settings:
         import yaml
@@ -112,18 +109,17 @@ def _cmd_apply(args) -> int:
             raise ValueError(f"--setting expects KEY=VALUE, got {kv!r}")
         k, v = kv.split("=", 1)
         settings[k.strip()] = v.strip()
-    absorption = None
-    if args.abs_sample:
-        absorption = Absorption(read_spectrum(args.abs_sample), read_spectrum(args.abs_blank))
-    m = Measurement.recorded_identically(read_spectrum(args.sample, **load), read_spectrum(args.blank, **load),
-                                         settings, absorption=absorption, name=Path(args.sample).stem)
+    m = read_measurement(args.sample, args.blank, settings, abs_sample=args.abs_sample,
+                         abs_blank=args.abs_blank, name=Path(args.sample).stem,
+                         loader=dict(wavelength_column=args.wavelength_column,
+                                     intensity_column=args.intensity_column))
     try:
         res = apply_correction(m, cf, crop=args.crop)
     except CalibrationError as exc:
         print(exc.report.format(), file=sys.stderr)
         return 1
     print(res.report.format())
-    out = Path(args.output or Path(args.sample).with_name(Path(args.sample).stem + "_corrected.csv"))
+    out = Path(args.output or corrected_name(args.sample))
     res.save(out)
     plot_corrected(res).savefig(out.with_suffix(".png"), dpi=150)
     print(f"Saved {out} and {out.with_suffix('.png')}")

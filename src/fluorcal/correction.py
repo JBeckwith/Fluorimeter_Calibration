@@ -28,7 +28,9 @@ blank they reduce to the paper's equations):
 from __future__ import annotations
 
 import datetime as _dt
+import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Mapping
 
 import numpy as np
@@ -36,7 +38,7 @@ import numpy as np
 from . import __version__
 from .io import read_correction_function, write_spectrum
 from .spectrum import RESPONSE_DEFINING_FIELDS, Measurement, Spectrum
-from .standards import STANDARD_ORDER, get_standard
+from .standards import get_standard, in_splice_order
 from .validation import (
     CalibrationError,
     Severity,
@@ -54,6 +56,8 @@ __all__ = [
     "apply_correction",
     "CorrectedSpectrum",
     "to_wavenumber",
+    "to_tdm",
+    "absorption_to_tdm",
 ]
 
 NOISE_MODELS = ("poisson", "empirical")
@@ -70,16 +74,20 @@ def _savgol(y: np.ndarray, window: int, order: int) -> np.ndarray:
     return savgol_filter(y, window, order)
 
 
+def _odd_window(points: int, n: int) -> int:
+    """``points`` rounded up to odd, and no longer than ``n`` data points."""
+    return min(points | 1, n if n % 2 else n - 1)
+
+
 # ---------------------------------------------------------------------------------------
 # Noise
 # ---------------------------------------------------------------------------------------
 
 def _empirical_variance(y: np.ndarray, window: int = 11) -> np.ndarray:
     """Local noise variance from the residuals about a Savitzky-Golay fit."""
-    n = y.size
-    w = min(window | 1, n if n % 2 else n - 1)  # odd, and no longer than the data
+    w = _odd_window(window, y.size)
     if w < 5:
-        return np.full(n, np.var(np.diff(y)) / 2 + 1e-30)
+        return np.full(y.size, np.var(np.diff(y)) / 2 + 1e-30)
     order = 3 if w > 5 else 2
     resid = y - _savgol(y, w, order)
     # The fit absorbs part of the noise: E[resid^2] = sigma^2 (1 - h0), h0 = central weight.
@@ -216,6 +224,19 @@ class CorrectionFunction:
         return cls(wavelength=wl[good], cf=cf[good], sigma=sigma[good], n_contributing=n[good],
                    settings=settings, metadata={**meta, "source": str(path)})
 
+    def save_results(self, folder, figures: Mapping[str, object] | None = None, **report_extra) -> Path:
+        """Write ``correction_function.csv``, ``calibration_report.json`` (with
+        ``report_extra`` added) and ``figures`` (file name -> matplotlib Figure) to
+        ``folder``, which is created if needed. Returns the folder."""
+        out = Path(folder)
+        out.mkdir(parents=True, exist_ok=True)
+        self.save(out / "correction_function.csv")
+        report = {**self.report_dict(), **report_extra}
+        (out / "calibration_report.json").write_text(json.dumps(report, indent=2, default=str))
+        for name, fig in (figures or {}).items():
+            fig.savefig(out / name, dpi=150)
+        return out
+
     def report_dict(self) -> dict:
         def span(wl):
             return [float(wl[0]), float(wl[-1])]
@@ -331,8 +352,7 @@ def _weighted_mean(grid: np.ndarray, factors: list[StandardFactor]):
 
 def _smooth(grid, cf, window_nm, report) -> np.ndarray:
     step = float(np.median(np.diff(grid)))
-    w = int(round(window_nm / step)) | 1
-    w = min(w, grid.size if grid.size % 2 else grid.size - 1)
+    w = _odd_window(int(round(window_nm / step)), grid.size)
     if w < 5:
         report.add(Severity.INFO, "correction function",
                    f"Smoothing window {window_nm:g} nm is under 5 points; not smoothed.")
@@ -413,8 +433,8 @@ def build_correction_function(
     if not report.ok:
         raise CalibrationError(report)
 
-    by_key = {get_standard(k).key: m for k, m in measurements.items()}
-    keys = [k for k in STANDARD_ORDER if k in by_key]
+    by_key = in_splice_order(measurements)
+    keys = list(by_key)
 
     native = [_factor_native(k, by_key[k], noise_model) for k in keys]                   # Eq. 4
     grid = _common_grid(native, grid_step_nm)
@@ -430,11 +450,8 @@ def build_correction_function(
         f.beta /= norm
 
     # Response-defining settings (validation has checked they agree across standards).
-    settings = {}
-    for key in RESPONSE_DEFINING_FIELDS:
-        values = [by_key[k].sample_settings.get(key) for k in keys]
-        if all(v is not None for v in values):
-            settings[key] = values[0]
+    settings = {f: by_key[keys[0]].sample_settings.get(f) for f in RESPONSE_DEFINING_FIELDS
+                if all(by_key[k].sample_settings.get(f) is not None for k in keys)}
 
     metadata = dict(fluorcal_version=__version__,
                     created=_dt.datetime.now().isoformat(timespec="seconds"),
@@ -466,8 +483,14 @@ class CorrectedSpectrum:
         """``(wavenumber_cm1, intensity_per_cm1)``, intensity normalised to max 1."""
         return to_wavenumber(self.wavelength, self.intensity)
 
+    def tdm(self):
+        """``(wavenumber_cm1, I(ν̃)/ν̃³)``: transition-dipole-moment representation,
+        normalised to max 1. See :func:`to_tdm`."""
+        return to_tdm(self.wavelength, self.intensity)
+
     def save(self, path) -> None:
         nu, i_nu = self.wavenumber()
+        _, i_tdm = self.tdm()
         write_spectrum(path, {
             "wavelength_nm": self.wavelength,
             "uncorrected_blank_subtracted": self.uncorrected.intensity,
@@ -477,9 +500,20 @@ class CorrectedSpectrum:
             # Wavenumbers are in descending order here so that every row is one data point.
             "wavenumber_cm-1": nu[::-1],
             "technical_spectrum_per_cm-1_normalised": i_nu[::-1],
+            "technical_spectrum_tdm_normalised": i_tdm[::-1],
         }, header=["Corrected with fluorcal (Gardecki & Maroncelli 1998 method)",
                    "technical_spectrum = (sample - blank) * CF; photons per nm, arbitrary scale",
-                   "per_cm-1 column = I_lambda * lambda^2, i.e. photons per unit wavenumber"])
+                   "per_cm-1 column = I_lambda * lambda^2, i.e. photons per unit wavenumber",
+                   "tdm column = per_cm-1 / wavenumber^3, transition-dipole-moment representation "
+                   "(Angulo, Grampp & Rosspeintner, Spectrochim. Acta A 65, 727 (2006))"])
+
+
+def _on_wavenumber_axis(wavelength_nm, values, normalise: bool):
+    """``(ν̃, values)`` in ascending wavenumber order, optionally normalised to max 1."""
+    nu = 1e7 / np.asarray(wavelength_nm, dtype=float)
+    order = np.argsort(nu)
+    y = np.asarray(values, dtype=float)[order]
+    return nu[order], (y / np.nanmax(y) if normalise else y)
 
 
 def to_wavenumber(wavelength_nm, intensity_per_nm, normalise: bool = True):
@@ -490,13 +524,38 @@ def to_wavenumber(wavelength_nm, intensity_per_nm, normalise: bool = True):
     wavenumber order.
     """
     wl = np.asarray(wavelength_nm, dtype=float)
-    i_nu = np.asarray(intensity_per_nm, dtype=float) * wl**2 / 1e7
-    nu = 1e7 / wl
-    order = np.argsort(nu)
-    nu, i_nu = nu[order], i_nu[order]
-    if normalise:
-        i_nu = i_nu / np.nanmax(i_nu)
-    return nu, i_nu
+    return _on_wavenumber_axis(wl, np.asarray(intensity_per_nm, dtype=float) * wl**2 / 1e7, normalise)
+
+
+def to_tdm(wavelength_nm, intensity_per_nm, normalise: bool = True):
+    """Convert an emission spectrum per unit wavelength (photons per nm) into the
+    transition-dipole-moment (TDM) representation, ``I(ν̃)/ν̃³``.
+
+    The photon emission rate at ν̃ is proportional to ν̃³|M|², so dividing the spectrum
+    per unit wavenumber, ``I(ν̃) = I(λ)·λ²/10⁷``, by ν̃³ leaves |M|² times the line shape
+    (Angulo, Grampp & Rosspeintner, Spectrochim. Acta A 65, 727-731 (2006),
+    doi:10.1016/j.saa.2006.01.007). Overall this is ``I(λ)·λ⁵`` up to a constant.
+    The input must be in photons, not energy, per nm (the output of ``fluorcal`` is).
+    Refractive-index factors are left out (constant for a given solvent).
+
+    Returns ``(wavenumber_cm1, intensity_tdm)`` in ascending wavenumber order.
+    """
+    nu, i_nu = to_wavenumber(wavelength_nm, intensity_per_nm, normalise=False)
+    i_tdm = i_nu / nu**3
+    return nu, (i_tdm / np.nanmax(i_tdm) if normalise else i_tdm)
+
+
+def absorption_to_tdm(wavelength_nm, absorption, normalise: bool = True):
+    """Convert an absorption spectrum (ε or absorbance) into the TDM representation,
+    ``ε(ν̃)/ν̃``.
+
+    ε is a value at each wavelength, not an amount per nm, so no λ² factor applies: the
+    values are only divided by ν̃ = 10⁷/λ (Angulo, Grampp & Rosspeintner 2006).
+
+    Returns ``(wavenumber_cm1, absorption_tdm)`` in ascending wavenumber order.
+    """
+    wl = np.asarray(wavelength_nm, dtype=float)
+    return _on_wavenumber_axis(wl, np.asarray(absorption, dtype=float) * wl / 1e7, normalise)
 
 
 def apply_correction(measurement: Measurement, cf: CorrectionFunction, *,

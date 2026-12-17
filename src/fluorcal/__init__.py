@@ -27,13 +27,15 @@ from .spectrum import (  # noqa: E402
     MissingBlankError,
     Spectrum,
 )
-from .io import read_spectrum  # noqa: E402
+from .io import read_measurement, read_spectrum  # noqa: E402
 from .validation import CalibrationError, Severity, ValidationReport  # noqa: E402
 from .correction import (  # noqa: E402
     CorrectedSpectrum,
     CorrectionFunction,
     apply_correction,
+    absorption_to_tdm,
     build_correction_function,
+    to_tdm,
     to_wavenumber,
 )
 from .manifest import Calibration, load_manifest, save_manifest, write_template  # noqa: E402
@@ -43,9 +45,9 @@ __all__ = [
     "STANDARD_ORDER", "all_standards", "get_standard",
     "Absorption", "AcquisitionSettings", "GridMismatchError", "Measurement",
     "MissingAbsorptionError", "MissingBlankError", "Spectrum",
-    "read_spectrum",
+    "read_spectrum", "read_measurement",
     "CalibrationError", "Severity", "ValidationReport",
     "CorrectedSpectrum", "CorrectionFunction", "apply_correction", "build_correction_function",
-    "to_wavenumber",
+    "to_wavenumber", "to_tdm", "absorption_to_tdm",
     "Calibration", "load_manifest", "save_manifest", "write_template",
 ]

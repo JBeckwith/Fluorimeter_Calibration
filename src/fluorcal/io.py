@@ -17,9 +17,10 @@ from pathlib import Path
 
 import numpy as np
 
-from .spectrum import Spectrum
+from .spectrum import Absorption, Measurement, Spectrum
 
-__all__ = ["read_spectrum", "write_spectrum", "read_correction_function"]
+__all__ = ["read_spectrum", "read_measurement", "write_spectrum", "read_correction_function",
+           "corrected_name"]
 
 _NUM = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$")
 
@@ -104,6 +105,33 @@ def read_spectrum(path: str | Path, wavelength_column: int = 0, intensity_column
     if restart.size:
         x, y = x[: restart[0] + 1], y[: restart[0] + 1]
     return Spectrum(x, y, source=path.name)
+
+
+def read_measurement(sample, blank, settings, *, abs_sample=None, abs_blank=None,
+                     loader: dict | None = None, absorption_loader: dict | None = None,
+                     name: str = "") -> Measurement:
+    """Read a fluorescence spectrum and its solvent blank, recorded with the same
+    ``settings``, plus (optionally) the absorption spectra of the solution and the solvent.
+
+    ``loader`` / ``absorption_loader`` are keyword arguments for :func:`read_spectrum`.
+    A solution's absorption spectrum without the solvent's raises
+    :class:`~fluorcal.spectrum.MissingAbsorptionError`.
+    """
+    loader, absorption_loader = loader or {}, absorption_loader or {}
+    absorption = None
+    if abs_sample or abs_blank:
+        if not abs_sample:
+            raise ValueError("A solvent absorption spectrum was given without the solution's.")
+        absorption = Absorption(read_spectrum(abs_sample, **absorption_loader),
+                                read_spectrum(abs_blank, **absorption_loader) if abs_blank else None)
+    return Measurement.recorded_identically(read_spectrum(sample, **loader), read_spectrum(blank, **loader),
+                                            settings, absorption=absorption, name=name)
+
+
+def corrected_name(sample_path) -> Path:
+    """Default file for a corrected spectrum: ``<sample>_corrected.csv`` next to the sample."""
+    p = Path(sample_path)
+    return p.with_name(f"{p.stem}_corrected.csv")
 
 
 def write_spectrum(path: str | Path, columns: dict[str, np.ndarray], header: list[str] | None = None) -> None:

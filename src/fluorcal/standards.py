@@ -17,6 +17,7 @@ import csv
 from dataclasses import dataclass, field
 from functools import lru_cache
 from importlib import resources
+from typing import Any, Mapping
 
 import numpy as np
 
@@ -26,6 +27,7 @@ __all__ = [
     "get_standard",
     "all_standards",
     "resolve_standard_name",
+    "in_splice_order",
 ]
 
 #: Order in which the standards are spliced together (blue to red).
@@ -212,3 +214,10 @@ def get_standard(name: str) -> EmissionStandard:
 def all_standards() -> list[EmissionStandard]:
     """All six standards in splice order."""
     return [get_standard(k) for k in STANDARD_ORDER]
+
+
+def in_splice_order(by_name: Mapping[str, Any]) -> dict[str, Any]:
+    """Re-key a ``{standard name or alias: value}`` mapping by canonical key, in splice
+    order (blue to red)."""
+    by_key = {get_standard(k).key: v for k, v in by_name.items()}
+    return {k: by_key[k] for k in STANDARD_ORDER if k in by_key}
