@@ -7,7 +7,7 @@ from typing import Mapping
 import numpy as np
 from matplotlib.figure import Figure
 
-from .correction import CorrectedSpectrum, CorrectionFunction
+from .correction import CorrectedSpectrum, CorrectionFunction, to_wavenumber
 from .spectrum import Measurement
 from .standards import STANDARD_ORDER, get_standard
 
@@ -23,9 +23,6 @@ STANDARD_COLOURS = {
     "LDS751": "#D55E00",
 }
 
-_LABELS = {"tryptophan": "Tryptophan", "alpha-NPO": "α-NPO", "TPB": "TPB",
-           "coumarin153": "Coumarin 153", "DCM": "DCM", "LDS751": "LDS 751"}
-
 
 def _fig(fig, nrows, ncols=1, **kw):
     if fig is None:
@@ -37,25 +34,33 @@ def _fig(fig, nrows, ncols=1, **kw):
 
 
 def plot_raw(measurements: Mapping[str, Measurement], fig: Figure | None = None) -> Figure:
-    """Raw sample (solid) and blank (dashed) of each standard, and the blank-subtracted
-    spectrum compared with the standard's tabulated spectrum."""
-    fig, (ax1, ax2) = _fig(fig, 2)
+    """Raw sample (solid) and blank (dashed) of each standard; the blank-subtracted
+    spectrum compared with the standard's tabulated spectrum; and the solvent-subtracted
+    absorption spectra."""
+    fig, (ax1, ax2, ax3) = _fig(fig, 3)
     by_key = {get_standard(k).key: m for k, m in measurements.items()}
     for k in STANDARD_ORDER:
         if k not in by_key:
             continue
         m, c, std = by_key[k], STANDARD_COLOURS[k], get_standard(k)
-        ax1.plot(m.sample.wavelength, m.sample.intensity, color=c, lw=1.2, label=_LABELS[k])
+        ax1.plot(m.sample.wavelength, m.sample.intensity, color=c, lw=1.2, label=std.display_name)
         ax1.plot(m.blank.wavelength, m.blank.intensity, color=c, lw=0.9, ls="--")
         try:
             net = m.net()
         except ValueError:
             continue
-        lo, hi = std.useful_range_nm
-        inside = (net.wavelength >= lo) & (net.wavelength <= hi)
+        inside = std.in_range(net.wavelength)
         peak = np.max(net.intensity[inside]) if inside.any() else np.max(net.intensity)
         ax2.plot(net.wavelength, net.intensity / peak, color=c, lw=1.2)
         ax2.plot(std.wavelength_nm, std.intensity, color=c, lw=0, marker="o", ms=2.5, alpha=0.6)
+        if m.absorption is not None:
+            try:
+                a = m.absorption.net()
+            except ValueError:
+                continue
+            ax3.plot(a.wavelength, a.intensity, color=c, lw=1.2)
+            if m.absorbance_at_excitation is not None:
+                ax3.plot(m.sample_settings.excitation_nm, m.absorbance_at_excitation, "o", color=c, ms=5)
     ax1.set_yscale("log", nonpositive="mask")
     ax1.set_ylabel("Raw signal")
     ax1.set_title("Measured spectra (solid) and solvent blanks (dashed)", fontsize=10, loc="left")
@@ -66,7 +71,13 @@ def plot_raw(measurements: Mapping[str, Measurement], fig: Figure | None = None)
     ax2.set_ylabel("Blank-subtracted, norm.")
     ax2.set_title("Uncorrected (lines) vs. standard spectra (dots): the difference is the "
                   "instrument response", fontsize=10, loc="left")
-    ax2.set_xlabel("Emission wavelength / nm")
+    ax3.axhspan(0.03, 0.05, color="0.85", lw=0, label="target A(λex) = 0.04 ± 0.01")
+    ax3.axhline(0, color="k", lw=0.6)
+    ax3.set_ylim(-0.01, 0.12)
+    ax3.set_ylabel("Absorbance")
+    ax3.set_title("Absorption (solution − solvent); dots: A at the excitation wavelength", fontsize=10, loc="left")
+    ax3.legend(fontsize=8, frameon=False, loc="upper right")
+    ax3.set_xlabel("Wavelength / nm")
     return fig
 
 
@@ -74,11 +85,14 @@ def plot_correction(cf: CorrectionFunction, fig: Figure | None = None) -> Figure
     """The spliced correction function with each standard's contribution, the
     per-standard residuals, and the statistical uncertainty."""
     fig, (ax1, ax2, ax3) = _fig(fig, 3, gridspec_kw=dict(height_ratios=[2.2, 1.2, 1]))
+    worst = 0.0
     for f in cf.factors:
         c = STANDARD_COLOURS[f.key]
-        ax1.plot(f.wavelength, f.scaled, color=c, lw=0, marker="o", ms=2, alpha=0.7, label=_LABELS[f.key])
+        ax1.plot(f.wavelength, f.scaled, color=c, lw=0, marker="o", ms=2, alpha=0.7,
+                 label=get_standard(f.key).display_name)
         resid = 100 * (f.scaled / cf(f.wavelength) - 1)
         ax2.plot(f.wavelength, resid, color=c, lw=1)
+        worst = max(worst, float(np.nanpercentile(np.abs(resid), 99)))
     ax1.plot(cf.wavelength, cf.cf, color="k", lw=1.4, label="Correction function")
     ax1.fill_between(cf.wavelength, cf.cf - 2 * cf.sigma, cf.cf + 2 * cf.sigma, color="k", alpha=0.15, lw=0)
     ax1.set_yscale("log")
@@ -91,8 +105,7 @@ def plot_correction(cf: CorrectionFunction, fig: Figure | None = None) -> Figure
     ax2.set_ylabel("β·CFᵢ / CF − 1  (%)")
     ax2.set_title("Agreement of the standards with the spliced result (want ≲ ±3% in overlaps)",
                   fontsize=10, loc="left")
-    lim = max(6.0, min(30.0, np.nanpercentile(np.abs(ax2.get_lines()[0].get_ydata()), 99) * 1.3)) \
-        if ax2.get_lines() else 6.0
+    lim = max(6.0, min(30.0, 1.3 * worst))  # always show +/-5 %, never more than +/-30 %
     ax2.set_ylim(-lim, lim)
     ax3.plot(cf.wavelength, 100 * cf.sigma / cf.cf, color="k", lw=1)
     ax3.set_ylabel("σ(CF)/CF  (%)")
@@ -106,7 +119,6 @@ def plot_corrected(result: CorrectedSpectrum, fig: Figure | None = None, wavenum
     fig, (ax,) = _fig(fig, 1)
     u = result.uncorrected
     if wavenumber:
-        from .correction import to_wavenumber
         x0, y0 = to_wavenumber(u.wavelength, u.intensity)
         x1, y1 = result.wavenumber()
         ax.set_xlabel("Wavenumber / cm⁻¹")

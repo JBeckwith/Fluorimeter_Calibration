@@ -26,25 +26,37 @@ learn the software, **never to correct real spectra**.
 
 ## 1. Building the correction function in the GUI
 
-Tab **"1. Build correction function"**:
+Tab **"1. Build correction function"**. The buttons are along the top; fill in the
+form from the top down:
 
-1. **Run information**: instrument (with serial number), operator, date. These are
-   saved with the result.
-2. **Acquisition settings**: the settings shared by every standard *and* every blank:
-   bandpasses, integration time, scans, units, signal channel (uncorrected!),
-   polarisers, detector voltage, temperature. If they differed between standards, use
-   a manifest instead (section 3), which can hold per-standard settings.
-3. **File columns**: which columns of your exported files hold the wavelength and
-   the intensity (0 = first column). For most two-column exports this is 0 and 1.
-4. **Standards table**, one row per standard:
-   * λex: pre-filled from the paper; change it if you used something else;
-   * OD at λex: the absorbance you measured (optional, but it is checked);
-   * Sample file and Blank (solvent) file: **both are required**;
-   * **"Blank recorded with identical settings"**: tick this only if it is true.
-     The software will not proceed until all six are ticked.
+1. **Standards table**, one row per standard:
+   * λex (pre-filled from the paper; change it if you used something else), excitation
+     bandpass, integration time and number of scans. These may differ between
+     standards; each applies to the standard *and* its blank;
+   * **four files, all required**: the fluorescence of the solution and of the
+     solvent blank, and the absorption of the solution and of the solvent. Click a
+     file button to choose a file, or drag one onto it from your file manager;
+     right-click to clear it. Hover to see the full path. `fluorcal` subtracts the
+     solvent's absorption itself and reads off the absorbance at λex.
+2. **Settings shared by every standard and blank**, because they define the instrument
+   response: emission bandpass, signal channel (uncorrected!), units, polarisers, and
+   optionally detector voltage and temperature.
+   These are **required**: most instruments don't store them in the exported files,
+   so copy them from your log sheet.
+3. **Run**: instrument (with serial number), operator, date and notes, saved with
+   the result.
+4. **Advanced** (click to expand; usually left alone):
+   * file columns: which columns of your exported files hold the wavelength and the
+     intensity (fluorescence) or absorbance (absorption); 0 = first column. For most
+     two-column exports this is 0 and 1;
+   * build options: noise model, normalisation, smoothing, detector linear limit.
 5. **Check data** reads every file, runs all the checks and plots the raw data,
    without building anything. Fix any red errors.
-6. **Build correction function**, then **Save results…**, which writes:
+6. **Build correction function**. You are asked to confirm that every blank was
+   measured in exactly the same way as its solution, and that the instrument's own
+   emission correction was off. `fluorcal` cannot see this from the files, so answer
+   *No* if you are not sure, and re-measure. Then
+   **Save results…**, which writes:
    * `correction_function.csv`: the result (see section 5);
    * `calibration_report.json`: every number, check and file name, for your records;
    * `calibration.yaml`: the manifest, so the run can be repeated exactly;
@@ -52,9 +64,13 @@ Tab **"1. Build correction function"**:
 
 You can also **Save manifest…** and **Load manifest…** at any point.
 
-Tab **"2. Correct a spectrum"** applies a correction function (just built, or loaded
-from a `correction_function.csv`) to any spectrum. You again need **the sample and its
-solvent blank**, and must confirm they were recorded identically. Tick *Drop points
+Tab **"2. Correct a spectrum"** applies a correction function (just built, or chosen
+as a `correction_function.csv`, which loads it straight away) to any spectrum. You again need **the sample and its
+solvent blank**, and the settings they were recorded with. These start from the
+calibration's settings; change any that differ, because they are compared with the
+calibration. You must again confirm that the blank was recorded like the sample.
+Absorption spectra (solution and solvent) are optional here: if you give them,
+`fluorcal` checks the absorbance and the self-absorption of your sample. Tick *Drop points
 outside the correction function's range* if your scan extends beyond 310–844 nm;
 `fluorcal` never extrapolates.
 
@@ -65,18 +81,21 @@ outside the correction function's range* if your scan extends beyond 310–844 n
 ### 2.1 The report: errors, warnings, information
 
 * **ERROR** (red): nothing is built until you fix it. Typical errors:
-  * a standard or a blank is missing;
+  * a standard, a blank or a standard's absorption spectra are missing;
   * a blank's wavelength axis differs from its sample's (different range or step);
-  * a setting recorded for the sample differs from, or is missing for, the blank;
+  * a required setting is not recorded, or a setting differs between the sample and the blank;
+  * the absorption spectra don't reach the excitation wavelength, or give an
+    absorbance ≤ 0 there (swapped files?);
   * the instrument's own emission correction was on;
   * the scan doesn't reach far enough into the overlap with the neighbouring standard;
   * the blank-subtracted signal is ≤ 0 somewhere in the standard's range;
   * the signal channel or polarisers differ between standards.
 * **WARNING** (orange): a correction function is built, but read every warning
-  before you trust it. For example: OD too high; a standard excited > 10 nm away from
-  the recommended wavelength; the Raman band of a blank in the wrong place (blank
-  excited at a different wavelength?) or with a different strength from the sample's
-  (different slits or integration time?); high background; possible detector
+  before you trust it. For example: absorbance at λex above 0.05; self-absorption
+  (the solution absorbs where it emits, i.e. where its fluorescence is ≥ 5 % of its
+  peak, enough to lose more than ≈ 2 % of the emission); absorption spectra that stop
+  before the end of the emission range; a standard
+  excited > 10 nm away from the recommended wavelength; high background; possible detector
   saturation; emission bandpass or detector voltage differing between standards;
   **poor agreement in an overlap** (below).
 * **INFO** (grey): for your information only.
@@ -87,8 +106,11 @@ outside the correction function's range* if your scan extends beyond 310–844 n
 * Top: every sample (solid) and blank (dashed) on a log scale. Each blank should
   show only a flat dark level and a narrow solvent Raman band. A blank with a broad
   hump has a contaminated cuvette or solvent.
-* Bottom: the blank-subtracted spectra (lines) against the standard spectra (dots).
+* Middle: the blank-subtracted spectra (lines) against the standard spectra (dots).
   They differ *because of your instrument's response*, which is what is being measured.
+* Bottom: the solvent-subtracted absorption spectra. The dot on each is the absorbance
+  at its excitation wavelength, which should sit in the grey 0.04 ± 0.01 band. Each
+  curve should be close to zero across that standard's emission range.
   On a typical PMT instrument the measured red edges fall below the standard (low red
   sensitivity), e.g. LDS 751 peaks at a shorter wavelength than its standard. A
   completely different shape means the wrong file, compound or solvent.
@@ -156,7 +178,8 @@ Its structure:
 ```yaml
 instrument: "Horiba FluoroMax-4, R928P, serial 1234"
 loader: {wavelength_column: 0, intensity_column: 1, delimiter: auto}
-common_settings:              # applied to every sample AND blank
+absorption_loader: {wavelength_column: 0, intensity_column: 1}   # for the UV-Vis files
+common_settings:              # applied to every sample AND blank; all required
   emission_slit_nm: 2.0
   excitation_slit_nm: 2.0
   integration_time_s: 0.5
@@ -168,10 +191,12 @@ common_settings:              # applied to every sample AND blank
   emission_polariser: none
 standards:
   tryptophan:
-    absorbance_at_excitation: 0.041
     settings: {excitation_nm: 265}        # applies to sample AND blank
     sample: {file: data/trp.csv, settings: {n_scans: 4}}
     blank:  {file: data/water_265.csv, settings: {n_scans: 4}}
+    absorption:                           # required: solution AND solvent
+      sample: data/trp_abs.csv
+      blank:  data/water_abs.csv
   # ... all six ...
 options:
   noise_model: poisson      # or empirical
@@ -181,16 +206,24 @@ options:
 ```
 
 Settings are merged in the order `common_settings` → the standard's `settings` → the
-file's own `settings`. After merging, the sample and the blank must agree exactly,
-and a setting given for only one of them is an error. File paths are relative to the
-manifest.
+file's own `settings`. After merging, every required setting (excitation wavelength,
+both bandpasses, integration time, number of scans, intensity units, signal channel,
+both polarisers) must be present for the sample and for the
+blank, and they must agree exactly; a setting given for only one of them is an error.
+File paths are relative to the manifest.
 
 ```bash
 fluorcal build calibration.yaml -o results/
 fluorcal apply --cf results/correction_function.csv \
                --sample my_dye.csv --blank my_solvent.csv --excitation 420 \
-               --setting emission_slit_nm=2 --setting signal_mode=S1/R1
+               --settings my_settings.yaml --setting n_scans=4 \
+               --abs-sample my_dye_abs.csv --abs-blank my_solvent_abs.csv   # optional
 ```
+
+`--settings` takes a YAML file of settings: either a plain mapping like
+`common_settings` above, or a calibration manifest, whose `common_settings` are then
+used. `--setting KEY=VALUE` overrides single entries. All the required settings must
+be given; `fluorcal` refuses to correct a spectrum whose recording is not stated.
 
 `fluorcal build --partial` accepts a *contiguous* subset of standards (e.g. TPB, C153,
 DCM). The result then covers only their range. Use it only if you never record
@@ -207,12 +240,12 @@ print(cf.report.format())
 print(cf.summary())
 cf.save("correction_function.csv")
 
-# Correct a spectrum: the blank is mandatory, and its settings are compared.
-s = fluorcal.AcquisitionSettings({"excitation_nm": 420, "emission_slit_nm": 2})
-m = fluorcal.Measurement(
-    sample=fluorcal.read_spectrum("my_dye.csv"),
-    blank=fluorcal.read_spectrum("my_solvent.csv"),
-    sample_settings=s, blank_settings=fluorcal.AcquisitionSettings(dict(s.values)),
+# Correct a spectrum: the blank is mandatory, and the settings must be recorded.
+settings = {**cal.raw["common_settings"], "excitation_nm": 420}
+m = fluorcal.Measurement.recorded_identically(
+    fluorcal.read_spectrum("my_dye.csv"), fluorcal.read_spectrum("my_solvent.csv"), settings,
+    absorption=fluorcal.Absorption(fluorcal.read_spectrum("my_dye_abs.csv"),     # optional
+                                   fluorcal.read_spectrum("my_solvent_abs.csv")),
 )
 res = fluorcal.apply_correction(m, fluorcal.CorrectionFunction.load("correction_function.csv"))
 nu, i_nu = res.wavenumber()        # spectrum per unit wavenumber
@@ -229,6 +262,12 @@ footer lines (non-numeric lines are skipped). Choose the columns with
 with several column pairs. Files in wavenumber can be read with
 `read_spectrum(path, wavelength_unit="cm-1")`, which also applies the λ² Jacobian.
 Wavelengths may be ascending or descending.
+
+**Absorption files** are read the same way (`absorption_loader` in the manifest, the
+"Absorption files" columns in the GUI). The values must be absorbance (optical
+density) for the cuvette used for the fluorescence. The solution and its solvent must
+share a wavelength grid, so record them with the same settings. Their grid need not
+match the fluorescence grid.
 
 **Intensity units and the noise model.** The paper weights each point by photon-counting
 (Poisson) statistics. For these weights to be right across standards measured with
@@ -256,7 +295,7 @@ overlaps.
 | `wavelength_nm` | emission wavelength |
 | `correction_factor` | CF(λ), normalised to 1 at its minimum (the most sensitive wavelength) unless chosen otherwise |
 | `uncertainty` | 1σ statistical uncertainty of CF |
-| `n_standards` | how many standards contribute at that wavelength (1 or 2) |
+| `n_standards` | how many standards contribute at that wavelength (1 to 3: e.g. TPB, coumarin 153 and DCM all cover 556–570 nm) |
 
 Comment lines (`#`) at the top record the instrument, date and response-defining
 settings.

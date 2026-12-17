@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import enum
 from dataclasses import dataclass, field
-from typing import Iterable, Mapping
+from typing import Mapping
 
 import numpy as np
 
 from .spectrum import (
+    REQUIRED_SETTINGS,
     RESPONSE_DEFINING_FIELDS,
     AcquisitionSettings,
     GridMismatchError,
@@ -25,16 +26,12 @@ from .spectrum import (
 )
 from .standards import STANDARD_ORDER, EmissionStandard, get_standard
 
-__all__ = ["Severity", "Issue", "ValidationReport", "validate_measurement",
-           "validate_standard_set", "CalibrationError"]
+__all__ = ["Severity", "Issue", "ValidationReport", "CalibrationError", "validate_measurement",
+           "validate_standard_set", "check_settings_compatible"]
 
-
-class CalibrationError(RuntimeError):
-    """Raised when validation finds errors; carries the :class:`ValidationReport`."""
-
-    def __init__(self, report: "ValidationReport"):
-        self.report = report
-        super().__init__("Validation failed:\n" + report.format(min_severity=Severity.ERROR))
+#: Settings that must be identical across standards (anything else only warns).
+_MUST_MATCH_ACROSS_STANDARDS = ("signal_mode", "excitation_polariser", "emission_polariser",
+                                "instrument_emission_correction")
 
 
 class Severity(enum.IntEnum):
@@ -76,135 +73,280 @@ class ValidationReport:
         return not self.errors
 
     def format(self, min_severity: Severity = Severity.INFO) -> str:
-        sel = [i for i in self.issues if i.severity >= min_severity]
-        if not sel:
+        selected = [i for i in self.issues if i.severity >= min_severity]
+        if not selected:
             return "No issues found."
-        return "\n".join(str(i) for i in sorted(sel, key=lambda i: -i.severity))
-
-    def raise_if_errors(self) -> None:
-        if not self.ok:
-            raise CalibrationError(self)
+        return "\n".join(str(i) for i in sorted(selected, key=lambda i: -i.severity))
 
     def to_list(self) -> list[dict]:
         return [dict(severity=i.severity.name, subject=i.subject, message=i.message) for i in self.issues]
 
 
+class CalibrationError(RuntimeError):
+    """Raised when validation finds errors; carries the :class:`ValidationReport`."""
+
+    def __init__(self, report: ValidationReport):
+        self.report = report
+        super().__init__("Validation failed:\n" + report.format(min_severity=Severity.ERROR))
+
+
+def _robust_noise(y: np.ndarray) -> float:
+    """Point-to-point noise (1 sigma) from the median absolute deviation of the first
+    differences: insensitive to peaks and smooth slopes."""
+    d = np.diff(np.asarray(y, dtype=float))
+    return float(1.4826 * np.median(np.abs(d - np.median(d))) / np.sqrt(2)) + 1e-12
+
+
+def _looks_clipped(y: np.ndarray) -> bool:
+    """True if >= 3 consecutive points sit exactly at the maximum although the data are
+    noisy compared with their quantisation step (so exact ties should be rare).
+
+    Low-count integer data legitimately repeat values at a smooth peak; noisy data only
+    do so when something (detector, ADC, software) caps the signal.
+    """
+    top = np.max(y)
+    if top <= 0:
+        return False
+    at_top = np.concatenate(([0], np.isclose(y, top, rtol=1e-12, atol=0).astype(int), [0]))
+    edges = np.flatnonzero(np.diff(at_top))
+    longest_run = int(np.max(edges[1::2] - edges[::2]))
+    if longest_run < 3:
+        return False
+    steps = np.abs(np.diff(y))
+    quantum = float(np.min(steps[steps > 0])) if np.any(steps > 0) else 0.0
+    return _robust_noise(y) > 3 * quantum
+
+
 # ---------------------------------------------------------------------------------------
-# Generic (sample, blank) checks: used both for standards and for spectra to be corrected
+# One (sample, blank) pair: used for the standards and for spectra to be corrected
 # ---------------------------------------------------------------------------------------
 
 def validate_measurement(m: Measurement, subject: str | None = None,
-                         max_linear_signal: float | None = None) -> ValidationReport:
-    """Check one fluorescence spectrum against its solvent blank."""
+                         max_linear_signal: float | None = None,
+                         emission_range: tuple[float, float] | None = None) -> ValidationReport:
+    """Check one fluorescence spectrum against its solvent blank (and, if supplied, its
+    absorption spectra). ``emission_range`` is where self-absorption matters; default:
+    the whole emission scan."""
     rep = ValidationReport()
     subj = subject or m.name or m.sample.label
 
-    # 1. Grid: the blank must be recorded over the same points.
-    try:
-        check_same_grid(m.sample, m.blank)
-    except GridMismatchError as exc:
-        rep.add(Severity.ERROR, subj, str(exc))
-
-    # 2. Settings: everything recorded for one must be recorded, identically, for the other.
-    if not m.sample_settings.values and not m.blank_settings.values:
-        rep.add(Severity.ERROR, subj,
-                "No acquisition settings recorded for the sample or the blank. State at least "
-                "the excitation wavelength, slits and integration time for both so that "
-                "'measured the same way' can be checked.")
+    # Settings: the required ones must be recorded for both, and everything must agree.
+    unrecorded = {role: [k for k in REQUIRED_SETTINGS if st.get(k) in (None, "")]
+                  for role, st in (("sample", m.sample_settings), ("blank", m.blank_settings))}
+    if unrecorded["sample"] == unrecorded["blank"]:
+        unrecorded = {"sample and its blank": unrecorded["sample"]}
+    for role, missing in unrecorded.items():
+        if missing:
+            rep.add(Severity.ERROR, subj,
+                    f"Acquisition settings not recorded for the {role}: {', '.join(missing)}. "
+                    "Enter how each spectrum was measured; they are needed to confirm that the "
+                    "blank was recorded like the sample and that the instrument response is the same.")
     for d in m.settings_differences():
         rep.add(Severity.ERROR, subj,
                 f"Sample and blank were not recorded with the same settings -> {d}. Re-measure "
                 "the blank with exactly the sample's settings (or correct the record).")
-    for key in ("excitation_nm",):
-        if m.sample_settings.get(key) is None:
-            rep.add(Severity.ERROR, subj, f"'{key}' is not recorded for the sample.")
-
-    ic = str(m.sample_settings.get("instrument_emission_correction", "")).lower()
-    if ic in ("on", "true", "yes", "1"):
+    if str(m.sample_settings.get("instrument_emission_correction", "")).lower() in ("on", "true", "yes", "1"):
         rep.add(Severity.ERROR, subj,
                 "The instrument's built-in emission correction was ON. Spectra used to build "
                 "(or to be corrected by) this correction function must be the raw, "
                 "uncorrected signal (e.g. S1 or S1/R1 on a Horiba, not S1c).")
 
-    if rep.errors and any("same range" in i.message for i in rep.errors):
-        return rep  # nothing below makes sense without a common grid
+    # Grid: the blank must be recorded over the same points. Nothing below makes sense otherwise.
+    try:
+        check_same_grid(m.sample, m.blank)
+    except GridMismatchError as exc:
+        rep.add(Severity.ERROR, subj, str(exc))
+        return rep
 
     s, b = m.sample.intensity, m.blank.intensity
-
-    # 3. Saturation / non-linearity.
     if max_linear_signal is not None and np.max(s) > max_linear_signal:
         rep.add(Severity.WARNING, subj,
                 f"Peak signal {np.max(s):.3g} exceeds the linear limit you set "
-                f"({max_linear_signal:.3g}). Dilute the sample or narrow the slits.")
-    top = np.sort(s)[-4:]
-    if np.max(s) > 0 and np.all(np.isclose(top, top[-1], rtol=1e-9)):
+                f"({max_linear_signal:.3g}). Dilute the sample or narrow the EXCITATION slit "
+                "(never change the emission slit).")
+    if _looks_clipped(s):
         rep.add(Severity.WARNING, subj,
-                "The four highest points have identical values: the detector may be "
+                "Several consecutive points sit exactly at the maximum: the detector may be "
                 "saturated / clipped.")
-
-    # 4. Blank level.
     if np.median(b) < 0:
         rep.add(Severity.WARNING, subj,
                 "The blank's median signal is negative: is the dark/background already "
                 "subtracted by the software? Use the raw blank.")
-    if m.absorbance_at_excitation is not None:
-        a = float(m.absorbance_at_excitation)
-        if a > 0.1:
-            rep.add(Severity.WARNING, subj,
-                    f"Absorbance at excitation is {a:.3f} (> 0.1): inner-filter effects and "
-                    "self-absorption will distort the spectrum. Aim for 0.04 +/- 0.01.")
-        elif a > 0.05:
-            rep.add(Severity.WARNING, subj,
-                    f"Absorbance at excitation is {a:.3f}; the paper used 0.04 +/- 0.01.")
-        elif a < 0.02:
-            rep.add(Severity.INFO, subj,
-                    f"Absorbance at excitation is only {a:.3f}; the blank will be a large "
-                    "fraction of the signal - make sure it is well matched.")
+    _check_absorption(m, subj, rep, emission_range or m.sample.range)
     return rep
+
+
+def _check_absorption(m: Measurement, subj: str, rep: ValidationReport,
+                      emission_range: tuple[float, float]) -> None:
+    """Checks based on the absorption spectra (solution minus solvent).
+
+    * the absorbance at the excitation wavelength should be 0.04 +/- 0.01 (the paper);
+    * the solution should hardly absorb over its own emission range (self-absorption).
+      With right-angle detection the emitted light crosses about half the cuvette, so
+      the fraction lost at wavelength λ is roughly 1 - 10^(-A(λ)/2).
+    """
+    ab = m.absorption
+    if ab is None:
+        return
+    try:
+        net = ab.net()
+    except GridMismatchError as exc:
+        rep.add(Severity.ERROR, subj, f"Absorption spectra: {exc}")
+        return
+    lx = m.sample_settings.excitation_nm
+    if lx is None:
+        return
+    lo, hi = net.range
+    if not lo <= lx <= hi:
+        rep.add(Severity.ERROR, subj,
+                f"The absorption spectra ({lo:g}-{hi:g} nm) do not include the excitation "
+                f"wavelength {lx:g} nm; scan the absorption from below λex.")
+        return
+    a = float(ab.at(lx))
+    if a <= 0:
+        rep.add(Severity.ERROR, subj,
+                f"The solvent-subtracted absorbance at {lx:g} nm is {a:.4f} (<= 0). Wrong file, "
+                "or solution and solvent spectra swapped?")
+        return
+    if a > 0.1:
+        rep.add(Severity.WARNING, subj,
+                f"Absorbance at excitation is {a:.3f} (> 0.1): inner-filter effects and "
+                "self-absorption will distort the spectrum. Aim for 0.04 +/- 0.01.")
+    elif a > 0.05:
+        rep.add(Severity.WARNING, subj, f"Absorbance at excitation is {a:.3f}; the paper used 0.04 +/- 0.01.")
+    elif a < 0.02:
+        rep.add(Severity.INFO, subj,
+                f"Absorbance at excitation is only {a:.3f}; the blank will be a large "
+                "fraction of the signal - make sure it is well matched.")
+    else:
+        rep.add(Severity.INFO, subj, f"Absorbance at excitation {lx:g} nm: {a:.3f}.")
+
+    em_lo, em_hi = emission_range
+    if net.range[1] < em_hi:
+        rep.add(Severity.WARNING, subj,
+                f"The absorption spectra end at {net.range[1]:g} nm, before the end of the emission "
+                f"range ({em_hi:g} nm), so self-absorption could not be checked. Scan the "
+                f"absorption to at least {em_hi:g} nm.")
+        return
+    # Self-absorption matters only where the solution actually emits: judge it on the
+    # fluorescence points within the emission range that are >= 5% of the peak.
+    try:
+        fl = m.net()
+    except GridMismatchError:
+        return  # reported elsewhere
+    sel = (fl.wavelength >= em_lo) & (fl.wavelength <= em_hi)
+    sel &= fl.intensity >= 0.05 * np.max(fl.intensity[sel], initial=0)
+    wl_em = fl.wavelength[sel & (fl.wavelength >= lo)]
+    if wl_em.size == 0:
+        return
+    a_em = np.interp(wl_em, net.wavelength, net.intensity)
+    loss = 1 - 10 ** (-np.clip(a_em, 0, None) / 2)
+    worst = int(np.argmax(loss))
+    if loss[worst] > 0.02:
+        rep.add(Severity.WARNING, subj,
+                f"The solution absorbs where it emits (A = {a_em[worst]:.3f} at {wl_em[worst]:g} nm): "
+                f"self-absorption removes about {100 * loss[worst]:.0f}% of the emission there and "
+                "distorts the spectrum. Dilute it.")
+    if np.median(a_em) < -0.005:
+        rep.add(Severity.WARNING, subj,
+                f"The solvent absorbs more than the solution over the emission range (median "
+                f"{np.median(a_em):.3f}): were both recorded in the same cuvette, with the same baseline?")
 
 
 # ---------------------------------------------------------------------------------------
 # Standard-specific checks
 # ---------------------------------------------------------------------------------------
 
-def _raman_check(std: EmissionStandard, m: Measurement, rep: ValidationReport) -> None:
-    """Look for the solvent Raman band of the blank where the excitation implies it is."""
-    lx = m.blank_settings.get("excitation_nm") or m.sample_settings.get("excitation_nm")
+def _check_excitation(std: EmissionStandard, m: Measurement, rep: ValidationReport) -> None:
+    lx = m.sample_settings.excitation_nm
     if lx is None:
         return
-    lr = std.expected_raman_nm(lx)
-    wl, b = m.blank.wavelength, m.blank.intensity
-    win = (wl > lr - 15) & (wl < lr + 15)
-    if win.sum() < 7 or wl[0] > lr - 8 or wl[-1] < lr + 8:
-        return  # Raman band not inside the scan
-    seg = b[win]
-    base = np.median(b[(wl > lr + 20) & (wl < lr + 45)]) if np.any((wl > lr + 20) & (wl < lr + 45)) else np.min(seg)
-    noise = np.std(np.diff(b)) / np.sqrt(2) + 1e-12
-    peak = float(wl[win][np.argmax(seg)])
-    height = float(np.max(seg) - base)
-    if height < 5 * noise:
-        rep.add(Severity.INFO, std.key,
-                f"No clear solvent Raman band in the blank near {lr:.0f} nm (expected for "
-                f"{lx:g} nm excitation). Not necessarily a problem.")
-        return
-    if abs(peak - lr) > 6:
+    dx = abs(lx - std.excitation_nm)
+    if dx > 10:
         rep.add(Severity.WARNING, std.key,
-                f"The blank's Raman band is at {peak:.1f} nm, expected {lr:.1f} nm for "
-                f"{lx:g} nm excitation in {std.solvent}. Was the blank excited at the same "
-                "wavelength as the sample, and is the wavelength calibration right?")
-    # Compare with the same band in the sample, if the band is clear of the emission.
+                f"Excited at {lx:g} nm; Table II specifies {std.excitation_nm:g} nm. The "
+                "line shape was only verified for +/-10 nm.")
+    elif dx > 2:
+        rep.add(Severity.INFO, std.key, f"Excited at {lx:g} nm (Table II: {std.excitation_nm:g} nm).")
+
+
+def _check_coverage_and_signal(std: EmissionStandard, m: Measurement, rep: ValidationReport) -> None:
     lo, hi = std.useful_range_nm
-    if lr < lo - 10:
-        s = m.sample.intensity[win]
-        sb = float(np.max(s) - np.median(m.sample.intensity[(wl > lr + 20) & (wl < lr + 45)])) \
-            if np.any((wl > lr + 20) & (wl < lr + 45)) else None
-        if sb is not None and height > 20 * noise and sb > 0:
-            ratio = sb / height
-            if not 0.6 < ratio < 1.5:
-                rep.add(Severity.WARNING, std.key,
-                        f"The Raman band is {ratio:.2f}x as strong in the sample as in the "
-                        "blank (expected ~1). The two were probably not recorded with the "
-                        "same slits / integration time / detector voltage.")
+    wl = m.sample.wavelength
+    if wl[0] > lo or wl[-1] < hi:
+        rep.add(Severity.WARNING, std.key,
+                f"Scan {wl[0]:g}-{wl[-1]:g} nm does not cover the whole standard range "
+                f"{lo:g}-{hi:g} nm; scan at least {lo - 10:g}-{hi + 10:g} nm.")
+    if m.sample.step > 2.0 + 1e-6:
+        rep.add(Severity.WARNING, std.key,
+                f"Wavelength step is {m.sample.step:g} nm; use 1-2 nm (the standards are "
+                "tabulated every 2 nm).")
+
+    net = m.net()
+    inside = std.in_range(net.wavelength)
+    if not inside.any():
+        rep.add(Severity.ERROR, std.key, f"The scan does not reach the standard's range {lo:g}-{hi:g} nm.")
+        return
+    n_bad = int(np.sum(net.intensity[inside] <= 0))
+    if n_bad:
+        rep.add(Severity.ERROR, std.key,
+                f"{n_bad} points in {lo:g}-{hi:g} nm are <= 0 after blank subtraction. "
+                "The signal is too weak or the blank is wrong.")
+    frac = np.median(m.blank.intensity[inside] / np.maximum(m.sample.intensity[inside], 1e-30))
+    if frac > 0.2:
+        rep.add(Severity.WARNING, std.key,
+                f"The blank is a median {100 * frac:.0f}% of the sample signal inside the "
+                "standard's range: low signal-to-background; any blank mismatch will "
+                "bias the correction function.")
+    # Peak position sanity (very loose: the instrument response can shift it).
+    peak = float(net.wavelength[inside][np.argmax(net.intensity[inside])])
+    if abs(peak - std.peak_nm) > 40:
+        rep.add(Severity.WARNING, std.key,
+                f"Measured emission peaks at {peak:.0f} nm but the standard peaks at "
+                f"{std.peak_nm:.0f} nm. Is this the right compound/solvent/file?")
+
+
+def _check_overlaps(resolved: Mapping[str, Measurement], present: list[str],
+                    rep: ValidationReport, min_points: int) -> None:
+    """Both scans of each adjacent pair must have points in their common overlap."""
+    for lower, upper in zip(present, present[1:]):
+        wl_a, wl_b = resolved[lower].sample.wavelength, resolved[upper].sample.wavelength
+        lo = max(get_standard(upper).useful_range_nm[0], wl_a[0], wl_b[0])
+        hi = min(get_standard(lower).useful_range_nm[1], wl_a[-1], wl_b[-1])
+        n = min(int(np.sum((wl_a >= lo) & (wl_a <= hi))), int(np.sum((wl_b >= lo) & (wl_b <= hi))))
+        if n < min_points:
+            rep.add(Severity.ERROR, f"{lower}/{upper} overlap",
+                    f"The two scans share only {max(n, 0)} points inside their spectral overlap "
+                    f"({get_standard(upper).useful_range_nm[0]:g}-"
+                    f"{get_standard(lower).useful_range_nm[1]:g} nm); at least {min_points} are "
+                    "needed to splice them. Extend the scans across the whole overlap.")
+
+
+def _check_consistency(resolved: Mapping[str, Measurement], present: list[str],
+                       rep: ValidationReport) -> None:
+    """Settings that shape the instrument response must be the same for every standard."""
+    for key in RESPONSE_DEFINING_FIELDS:
+        values = {k: resolved[k].sample_settings.get(key) for k in present}
+        if len({str(v).lower() for v in values.values() if v is not None}) > 1:
+            sev = Severity.ERROR if key in _MUST_MATCH_ACROSS_STANDARDS else Severity.WARNING
+            rep.add(sev, "standard set",
+                    f"'{key}' differs between standards ({values}). The instrument response depends "
+                    "on it, so it must be the same for all six standards and for the spectra "
+                    "you later correct.")
+
+
+def _resolve(measurements: Mapping[str, Measurement], rep: ValidationReport) -> dict[str, Measurement]:
+    resolved: dict[str, Measurement] = {}
+    for name, m in measurements.items():
+        try:
+            key = get_standard(name).key
+        except KeyError as exc:
+            rep.add(Severity.ERROR, str(name), str(exc))
+            continue
+        if key in resolved:
+            rep.add(Severity.ERROR, key, "supplied more than once")
+        resolved[key] = m
+    return resolved
 
 
 def validate_standard_set(measurements: Mapping[str, Measurement],
@@ -223,111 +365,46 @@ def validate_standard_set(measurements: Mapping[str, Measurement],
         correction function will only cover their range.
     """
     rep = ValidationReport()
-    resolved: dict[str, Measurement] = {}
-    for name, m in measurements.items():
-        try:
-            key = get_standard(name).key
-        except KeyError as exc:
-            rep.add(Severity.ERROR, str(name), str(exc))
-            continue
-        if key in resolved:
-            rep.add(Severity.ERROR, key, "supplied more than once")
-        resolved[key] = m
-
+    resolved = _resolve(measurements, rep)
     present = [k for k in STANDARD_ORDER if k in resolved]
     missing = [k for k in STANDARD_ORDER if k not in resolved]
+    if not present:
+        rep.add(Severity.ERROR, "standard set", "No standards supplied.")
+        return rep
     if require_all and missing:
         rep.add(Severity.ERROR, "standard set",
                 f"Missing standard(s): {', '.join(missing)}. All six (each with its solvent "
                 "blank) are needed to build a correction function over 310-844 nm.")
-    if not present:
-        rep.add(Severity.ERROR, "standard set", "No standards supplied.")
-        return rep
     idx = [STANDARD_ORDER.index(k) for k in present]
-    if idx != list(range(idx[0], idx[-1] + 1)):
+    contiguous = idx == list(range(idx[0], idx[-1] + 1))
+    if not contiguous:
         rep.add(Severity.ERROR, "standard set",
                 "The standards supplied are not contiguous in the series "
                 f"({', '.join(present)}); adjacent spectra must overlap to be spliced.")
-    if len(present) < 2 and not rep.errors:
+    if len(present) == 1 and not rep.errors:
         rep.add(Severity.WARNING, "standard set",
                 "Only one standard: the correction function will cover only its range.")
 
+    grids_ok = True
     for k in present:
         std, m = get_standard(k), resolved[k]
-        rep.extend(validate_measurement(m, subject=k, max_linear_signal=max_linear_signal))
-        if any(i.subject == k and "same range" in i.message for i in rep.errors):
-            continue
-
-        lx = m.sample_settings.get("excitation_nm")
-        if lx is not None:
-            dx = abs(lx - std.excitation_nm)
-            if dx > 10:
-                rep.add(Severity.WARNING, k,
-                        f"Excited at {lx:g} nm; Table II specifies {std.excitation_nm:g} nm. The "
-                        "line shape was only verified for +/-10 nm.")
-            elif dx > 2:
-                rep.add(Severity.INFO, k, f"Excited at {lx:g} nm (Table II: {std.excitation_nm:g} nm).")
-
-        # Coverage of the Table III range, and of the overlaps with neighbours.
-        lo, hi = std.useful_range_nm
-        wl = m.sample.wavelength
-        if wl[0] > lo or wl[-1] < hi:
-            rep.add(Severity.WARNING, k,
-                    f"Scan {wl[0]:g}-{wl[-1]:g} nm does not cover the whole standard range "
-                    f"{lo:g}-{hi:g} nm; scan at least {lo - 10:g}-{hi + 10:g} nm.")
-        for nb in (std.index - 1, std.index + 1):
-            if 0 <= nb < len(STANDARD_ORDER) and STANDARD_ORDER[nb] in resolved:
-                nstd = get_standard(STANDARD_ORDER[nb])
-                olo, ohi = max(lo, nstd.useful_range_nm[0]), min(hi, nstd.useful_range_nm[1])
-                n_in = int(np.sum((wl >= olo) & (wl <= ohi)))
-                if n_in < min_overlap_points:
-                    rep.add(Severity.ERROR, k,
-                            f"Only {n_in} points inside the {olo:g}-{ohi:g} nm overlap with "
-                            f"{nstd.key}; the spectra cannot be spliced. Extend the scan.")
-
-        if m.sample.step > 2.0 + 1e-6:
-            rep.add(Severity.WARNING, k,
-                    f"Wavelength step is {m.sample.step:g} nm; use 1-2 nm (the standards are "
-                    "tabulated every 2 nm).")
-
-        # Net signal must be positive across the standard's range.
+        if m.absorption is None:
+            rep.add(Severity.ERROR, k,
+                    "No absorption spectra supplied. Every standard needs the absorption spectrum "
+                    "of its solution and of its pure solvent (same cuvette, same settings).")
+        rep.extend(validate_measurement(m, subject=k, max_linear_signal=max_linear_signal,
+                                        emission_range=std.useful_range_nm))
         try:
-            net = m.net()
+            check_same_grid(m.sample, m.blank)
         except GridMismatchError:
-            continue
-        inside = (net.wavelength >= lo) & (net.wavelength <= hi)
-        if inside.any():
-            n_bad = int(np.sum(net.intensity[inside] <= 0))
-            if n_bad:
-                rep.add(Severity.ERROR, k,
-                        f"{n_bad} points in {lo:g}-{hi:g} nm are <= 0 after blank subtraction. "
-                        "The signal is too weak or the blank is wrong.")
-            frac = np.median(m.blank.intensity[inside] / np.maximum(m.sample.intensity[inside], 1e-30))
-            if frac > 0.2:
-                rep.add(Severity.WARNING, k,
-                        f"The blank is a median {100 * frac:.0f}% of the sample signal inside the "
-                        "standard's range: low signal-to-background; any blank mismatch will "
-                        "bias the correction function.")
-            # Peak position sanity (very loose: instrument response can shift it).
-            pk = float(net.wavelength[np.argmax(np.where(inside, net.intensity, -np.inf))])
-            if abs(pk - std.peak_nm) > 40:
-                rep.add(Severity.WARNING, k,
-                        f"Measured emission peaks at {pk:.0f} nm but the standard peaks at "
-                        f"{std.peak_nm:.0f} nm. Is this the right compound/solvent/file?")
-        _raman_check(std, m, rep)
+            grids_ok = False
+            continue  # already reported; the remaining checks need sample - blank
+        _check_excitation(std, m, rep)
+        _check_coverage_and_signal(std, m, rep)
 
-    # Cross-standard consistency of response-defining settings.
-    for key in RESPONSE_DEFINING_FIELDS:
-        vals = {k: resolved[k].sample_settings.get(key) for k in present}
-        distinct = {str(v).lower() for v in vals.values() if v is not None}
-        if len(distinct) > 1:
-            sev = Severity.ERROR if key in ("signal_mode", "excitation_polariser",
-                                            "emission_polariser", "instrument_emission_correction") \
-                else Severity.WARNING
-            rep.add(sev, "standard set",
-                    f"'{key}' differs between standards ({vals}). The instrument response depends "
-                    "on it, so it must be the same for all six standards and for the spectra "
-                    "you later correct.")
+    if contiguous and grids_ok:
+        _check_overlaps(resolved, present, rep, min_overlap_points)
+    _check_consistency(resolved, present, rep)
     return rep
 
 
@@ -354,8 +431,3 @@ def check_settings_compatible(cf_settings: Mapping | None, settings: Acquisition
                 + ", ".join(f"{k} (correction function: {ref.values[k]})" for k in unrecorded)
                 + ". Make sure they were the same.")
     return rep
-
-
-def iter_messages(issues: Iterable[Issue]):
-    for i in issues:
-        yield str(i)

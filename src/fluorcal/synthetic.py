@@ -15,11 +15,12 @@ import numpy as np
 
 from .standards import STANDARD_ORDER, get_standard
 
-__all__ = ["true_response", "standard_lineshape", "simulate_measurement", "make_synthetic_dataset"]
+__all__ = ["true_response", "standard_lineshape", "simulate_measurement", "simulate_absorption",
+           "make_synthetic_dataset"]
 
 # Scan ranges: the Table III range +/- a margin, starting clear of the excitation line.
 SCAN_RANGES = {
-    "tryptophan": (285, 470),
+    "tryptophan": (280, 470),
     "alpha-NPO": (330, 540),
     "TPB": (360, 620),
     "coumarin153": (440, 720),
@@ -70,8 +71,31 @@ def simulate_measurement(key: str, rng: np.random.Generator, step: float = 1.0,
     return wl, sample, blank
 
 
+# Made-up absorption band centres (nm) for the simulation; NOT literature values.
+ABSORPTION_PEAKS = {"tryptophan": 280, "alpha-NPO": 330, "TPB": 345,
+                    "coumarin153": 422, "DCM": 470, "LDS751": 560}
+ABSORPTION_RANGE = (240.0, 860.0)
+
+
+def simulate_absorption(key: str, rng: np.random.Generator, absorbance_at_excitation: float = 0.04,
+                        step: float = 1.0):
+    """Return ``(wavelength, solution_A, solvent_A)``: a Gaussian (in wavenumber) band scaled
+    to the requested absorbance at the standard's excitation wavelength, on top of a small
+    solvent/cuvette baseline shared by both spectra, plus photometric noise."""
+    std = get_standard(key)
+    wl = np.arange(ABSORPTION_RANGE[0], ABSORPTION_RANGE[1] + step / 2, step)
+    nu, nu0 = 1e7 / wl, 1e7 / ABSORPTION_PEAKS[key]
+    band = np.exp(-0.5 * ((nu - nu0) / 1500.0) ** 2)
+    band *= absorbance_at_excitation / np.interp(std.excitation_nm, wl, band)
+    baseline = 0.002 + 0.01 * np.exp(-(wl - 240) / 15)  # cuvette + solvent, rising into the UV
+    solvent = baseline + rng.normal(0, 3e-4, wl.size)
+    solution = baseline + band + rng.normal(0, 3e-4, wl.size)
+    return wl, solution, solvent
+
+
 def make_synthetic_dataset(outdir: str | Path, seed: int = 1) -> Path:
-    """Write a complete simulated calibration (12 spectra + manifest). Returns the manifest path."""
+    """Write a complete simulated calibration (6 x [fluorescence, fluorescence blank,
+    absorption, absorption blank] + manifest). Returns the manifest path."""
     from .io import write_spectrum
 
     outdir = Path(outdir)
@@ -105,15 +129,20 @@ def make_synthetic_dataset(outdir: str | Path, seed: int = 1) -> Path:
                        [f"SIMULATED {std.full_name} in {std.solvent}, ex {std.excitation_nm:g} nm"])
         write_spectrum(outdir / bf, {"wavelength_nm": wl, "intensity_cps": b},
                        [f"SIMULATED {std.solvent} blank, ex {std.excitation_nm:g} nm"])
+        wa, a_sol, a_blank = simulate_absorption(k, rng)
+        af, abf = f"data/{k}_absorption.csv", f"data/{k}_absorption_blank_{std.solvent}.csv"
+        write_spectrum(outdir / af, {"wavelength_nm": wa, "absorbance": a_sol},
+                       [f"SIMULATED absorption of {std.full_name} in {std.solvent}"])
+        write_spectrum(outdir / abf, {"wavelength_nm": wa, "absorbance": a_blank},
+                       [f"SIMULATED absorption of {std.solvent} (same cuvette)"])
         lines += [
             f"  {k}:",
-            "    absorbance_at_excitation: 0.04",
-            "    sample:",
-            f"      file: {sf}",
-            f"      settings: {{excitation_nm: {std.excitation_nm:g}}}",
-            "    blank:",
-            f"      file: {bf}",
-            f"      settings: {{excitation_nm: {std.excitation_nm:g}}}",
+            f"    settings: {{excitation_nm: {std.excitation_nm:g}}}   # sample AND blank",
+            f"    sample: {sf}",
+            f"    blank: {bf}",
+            "    absorption:",
+            f"      sample: {af}",
+            f"      blank: {abf}",
         ]
     lines += ["options:", "  noise_model: poisson", "  normalise: min", ""]
     manifest = outdir / "calibration.yaml"
@@ -125,4 +154,9 @@ def make_synthetic_dataset(outdir: str | Path, seed: int = 1) -> Path:
                    ["SIMULATED test sample (coumarin 153 in methanol), ex 400 nm"])
     write_spectrum(outdir / "data/unknown_blank_methanol.csv", {"wavelength_nm": wl, "intensity_cps": b},
                    ["SIMULATED methanol blank, ex 400 nm"])
+    wa, a_sol, a_blank = simulate_absorption("coumarin153", rng)
+    write_spectrum(outdir / "data/unknown_absorption.csv", {"wavelength_nm": wa, "absorbance": a_sol},
+                   ["SIMULATED absorption of the test sample"])
+    write_spectrum(outdir / "data/unknown_absorption_blank_methanol.csv",
+                   {"wavelength_nm": wa, "absorbance": a_blank}, ["SIMULATED absorption of methanol"])
     return manifest

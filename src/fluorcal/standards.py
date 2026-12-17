@@ -19,7 +19,6 @@ from functools import lru_cache
 from importlib import resources
 
 import numpy as np
-from scipy.interpolate import PchipInterpolator
 
 __all__ = [
     "EmissionStandard",
@@ -40,9 +39,10 @@ STANDARD_ORDER: tuple[str, ...] = (
 )
 
 # Table II of the paper, plus the CAS numbers and the dominant solvent Raman shift
-# (used only to sanity-check that a blank was excited at the stated wavelength).
+# (used to place the Raman band in simulated data, and quoted in the protocol).
 _TABLE_II = {
     "tryptophan": dict(
+        display_name="Tryptophan",
         full_name="L-Tryptophan",
         solvent="water",
         excitation_nm=265.0,
@@ -50,6 +50,7 @@ _TABLE_II = {
         raman_shift_cm1=3400.0,  # O-H stretch of water
     ),
     "alpha-NPO": dict(
+        display_name="α-NPO",
         full_name="alpha-NPO (2-(1-naphthyl)-5-phenyloxazole)",
         solvent="methanol",
         excitation_nm=315.0,
@@ -57,6 +58,7 @@ _TABLE_II = {
         raman_shift_cm1=2900.0,  # C-H stretches of methanol (2835/2945)
     ),
     "TPB": dict(
+        display_name="TPB",
         full_name="1,1,4,4-Tetraphenyl-1,3-butadiene",
         solvent="cyclohexane",
         excitation_nm=340.0,
@@ -64,6 +66,7 @@ _TABLE_II = {
         raman_shift_cm1=2900.0,  # C-H stretches of cyclohexane (2853/2923/2938)
     ),
     "coumarin153": dict(
+        display_name="Coumarin 153",
         full_name="Coumarin 153 (Coumarin 540A)",
         solvent="methanol",
         excitation_nm=400.0,
@@ -71,6 +74,7 @@ _TABLE_II = {
         raman_shift_cm1=2900.0,
     ),
     "DCM": dict(
+        display_name="DCM",
         full_name="DCM (4-(dicyanomethylene)-2-methyl-6-(4-dimethylaminostyryl)-4H-pyran)",
         solvent="methanol",
         excitation_nm=460.0,
@@ -78,6 +82,7 @@ _TABLE_II = {
         raman_shift_cm1=2900.0,
     ),
     "LDS751": dict(
+        display_name="LDS 751",
         full_name="LDS 751 (Exciton; similar to Styryl 8)",
         solvent="methanol",
         excitation_nm=550.0,
@@ -130,6 +135,7 @@ class EmissionStandard:
     """One secondary emission standard (Table II + Table III of the paper)."""
 
     key: str
+    display_name: str
     full_name: str
     solvent: str
     excitation_nm: float
@@ -139,14 +145,15 @@ class EmissionStandard:
     intensity: np.ndarray = field(repr=False)
 
     @property
-    def index(self) -> int:
-        """Position in the blue-to-red splice order (0 = tryptophan)."""
-        return STANDARD_ORDER.index(self.key)
-
-    @property
     def useful_range_nm(self) -> tuple[float, float]:
         """Emission range tabulated in Table III (intensity > 10 % of peak)."""
         return float(self.wavelength_nm[0]), float(self.wavelength_nm[-1])
+
+    def in_range(self, wavelength_nm) -> np.ndarray:
+        """Boolean mask: which wavelengths lie inside the Table III range."""
+        lo, hi = self.useful_range_nm
+        wl = np.asarray(wavelength_nm, dtype=float)
+        return (wl >= lo - 1e-9) & (wl <= hi + 1e-9)
 
     @property
     def peak_nm(self) -> float:
@@ -165,8 +172,7 @@ class EmissionStandard:
         """
         wl = np.asarray(wavelength_nm, dtype=float)
         out = np.full(wl.shape, np.nan)
-        lo, hi = self.useful_range_nm
-        inside = (wl >= lo - 1e-9) & (wl <= hi + 1e-9)
+        inside = self.in_range(wl)
         out[inside] = _interpolator(self.key)(wl[inside])
         return out
 
@@ -186,7 +192,9 @@ def _table_iii() -> dict[str, tuple[np.ndarray, np.ndarray]]:
 
 
 @lru_cache(maxsize=None)
-def _interpolator(key: str) -> PchipInterpolator:
+def _interpolator(key: str):
+    from scipy.interpolate import PchipInterpolator  # deferred: scipy.interpolate is slow to import
+
     wl, inten = _table_iii()[key]
     return PchipInterpolator(wl, inten, extrapolate=False)
 

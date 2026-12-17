@@ -3,7 +3,8 @@
 Builds the wavelength-dependent emission correction function of a fluorimeter from
 spectra of the six secondary standards of Gardecki & Maroncelli (Appl. Spectrosc.
 52, 1179, 1998) – tryptophan, α-NPO, TPB, coumarin 153, DCM and LDS 751 – each
-measured together with its solvent blank, and applies it to other spectra.
+measured together with its solvent blank and its absorption spectra (solution and
+solvent), and applies it to other spectra.
 
 Quick start::
 
@@ -18,9 +19,11 @@ __version__ = "0.1.0"
 
 from .standards import STANDARD_ORDER, all_standards, get_standard  # noqa: E402
 from .spectrum import (  # noqa: E402
+    Absorption,
     AcquisitionSettings,
     GridMismatchError,
     Measurement,
+    MissingAbsorptionError,
     MissingBlankError,
     Spectrum,
 )
@@ -38,7 +41,8 @@ from .manifest import Calibration, load_manifest, save_manifest, write_template 
 __all__ = [
     "__version__",
     "STANDARD_ORDER", "all_standards", "get_standard",
-    "AcquisitionSettings", "GridMismatchError", "Measurement", "MissingBlankError", "Spectrum",
+    "Absorption", "AcquisitionSettings", "GridMismatchError", "Measurement",
+    "MissingAbsorptionError", "MissingBlankError", "Spectrum",
     "read_spectrum",
     "CalibrationError", "Severity", "ValidationReport",
     "CorrectedSpectrum", "CorrectionFunction", "apply_correction", "build_correction_function",

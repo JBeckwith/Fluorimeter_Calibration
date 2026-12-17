@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -6,12 +7,12 @@ import yaml
 
 import fluorcal
 from fluorcal import (
-    AcquisitionSettings, CalibrationError, CorrectionFunction, Measurement, MissingBlankError,
+    Absorption, AcquisitionSettings, CalibrationError, CorrectionFunction, Measurement, MissingBlankError,
     Spectrum, apply_correction, build_correction_function, get_standard, load_manifest,
 )
 from fluorcal.cli import main as cli_main
 from fluorcal.io import read_spectrum
-from fluorcal.synthetic import make_synthetic_dataset, simulate_measurement, true_response
+from fluorcal.synthetic import make_synthetic_dataset, simulate_absorption, simulate_measurement, true_response
 from fluorcal.standards import STANDARD_ORDER
 
 
@@ -32,13 +33,20 @@ def cf(cal):
 
 
 SETTINGS = dict(excitation_slit_nm=2, emission_slit_nm=2, integration_time_s=0.5, n_scans=1,
-                intensity_units="cps", signal_mode="S1/R1", instrument_emission_correction="off")
+                intensity_units="cps", signal_mode="S1/R1", instrument_emission_correction="off",
+                excitation_polariser="none", emission_polariser="none")
+
+
+def _absorption(key, rng, a_ex=0.04):
+    wa, a_sol, a_blank = simulate_absorption(key, rng, absorbance_at_excitation=a_ex)
+    return Absorption(Spectrum(wa, a_sol, "abs"), Spectrum(wa, a_blank, "abs blank"))
 
 
 def _meas(key, rng, **kw):
     wl, s, b = simulate_measurement(key, rng, **kw)
-    st = AcquisitionSettings({**SETTINGS, "excitation_nm": get_standard(key).excitation_nm})
-    return Measurement(Spectrum(wl, s, "s"), Spectrum(wl, b, "b"), st, AcquisitionSettings(dict(st.values)), name=key)
+    st = {**SETTINGS, "excitation_nm": get_standard(key).excitation_nm}
+    return Measurement.recorded_identically(Spectrum(wl, s, "s"), Spectrum(wl, b, "b"), st,
+                                            absorption=_absorption(key, rng), name=key)
 
 
 # --------------------------------------------------------------------------- standards
@@ -143,13 +151,16 @@ def test_blank_settings_must_match():
     rng = np.random.default_rng(1)
     meas = {k: _meas(k, rng) for k in STANDARD_ORDER}
     m = meas["DCM"]
-    meas["DCM"] = Measurement(m.sample, m.blank, m.sample_settings,
-                              AcquisitionSettings({**m.blank_settings.values, "integration_time_s": 1.0}), name="DCM")
+    meas["DCM"] = replace(m, blank_settings=AcquisitionSettings({**m.blank_settings.values, "integration_time_s": 1.0}))
     with pytest.raises(CalibrationError, match="integration_time_s"):
         build_correction_function(meas)
-    # settings recorded for the sample only also count as unconfirmed
-    meas["DCM"] = Measurement(m.sample, m.blank, m.sample_settings, AcquisitionSettings(), name="DCM")
-    with pytest.raises(CalibrationError, match="recorded for only one"):
+    # settings are mandatory: recording them for the sample only is an error
+    meas["DCM"] = replace(m, blank_settings=AcquisitionSettings())
+    with pytest.raises(CalibrationError, match="not recorded for the blank"):
+        build_correction_function(meas)
+    meas["DCM"] = replace(m, sample_settings=AcquisitionSettings({"excitation_nm": 460}),
+                          blank_settings=AcquisitionSettings({"excitation_nm": 460}))
+    with pytest.raises(CalibrationError, match="sample and its blank: excitation_slit_nm"):
         build_correction_function(meas)
 
 
@@ -158,7 +169,7 @@ def test_blank_grid_must_match():
     meas = {k: _meas(k, rng) for k in STANDARD_ORDER}
     m = meas["TPB"]
     short = Spectrum(m.blank.wavelength[:-5], m.blank.intensity[:-5], "short blank")
-    meas["TPB"] = Measurement(m.sample, short, m.sample_settings, m.blank_settings, name="TPB")
+    meas["TPB"] = replace(m, blank=short)
     with pytest.raises(CalibrationError, match="same range"):
         build_correction_function(meas)
 
@@ -168,7 +179,7 @@ def test_instrument_correction_on_is_error():
     meas = {k: _meas(k, rng) for k in STANDARD_ORDER}
     m = meas["DCM"]
     s = AcquisitionSettings({**m.sample_settings.values, "instrument_emission_correction": "on"})
-    meas["DCM"] = Measurement(m.sample, m.blank, s, AcquisitionSettings(dict(s.values)), name="DCM")
+    meas["DCM"] = replace(m, sample_settings=s, blank_settings=AcquisitionSettings(dict(s.values)))
     with pytest.raises(CalibrationError, match="built-in emission correction"):
         build_correction_function(meas)
 
@@ -180,7 +191,7 @@ def test_wrong_blank_gives_overlap_warning():
     m = meas["coumarin153"]
     bad_blank = Spectrum(m.blank.wavelength, m.blank.intensity + 0.04 * np.max(m.sample.intensity)
                          * np.linspace(0, 1, len(m.blank)), "wrong blank")
-    meas["coumarin153"] = Measurement(m.sample, bad_blank, m.sample_settings, m.blank_settings, name="coumarin153")
+    meas["coumarin153"] = replace(m, blank=bad_blank)
     cfx = build_correction_function(meas)
     assert any("overlap" in w.subject for w in cfx.report.warnings)
 
@@ -190,7 +201,7 @@ def test_mismatched_emission_slit_across_standards_warns():
     meas = {k: _meas(k, rng) for k in STANDARD_ORDER}
     m = meas["LDS751"]
     s = AcquisitionSettings({**m.sample_settings.values, "emission_slit_nm": 5})
-    meas["LDS751"] = Measurement(m.sample, m.blank, s, AcquisitionSettings(dict(s.values)), name="LDS751")
+    meas["LDS751"] = replace(m, sample_settings=s, blank_settings=AcquisitionSettings(dict(s.values)))
     cfx = build_correction_function(meas)
     assert any("emission_slit_nm" in w.message for w in cfx.report.warnings)
 
@@ -271,8 +282,226 @@ def test_cli_build_and_apply(tmp_path, dataset):
     assert len(rep["overlaps"]) == 5
     d = dataset.parent / "data"
     o2 = tmp_path / "unk.csv"
-    assert cli_main(["apply", "--cf", str(out / "correction_function.csv"), "--sample", str(d / "unknown_sample.csv"),
-                     "--blank", str(d / "unknown_blank_methanol.csv"), "--excitation", "400", "--crop",
-                     "-o", str(o2)]) == 0
+    args = ["apply", "--cf", str(out / "correction_function.csv"), "--sample", str(d / "unknown_sample.csv"),
+            "--blank", str(d / "unknown_blank_methanol.csv"), "--excitation", "400", "--crop", "-o", str(o2)]
+    assert cli_main(args) == 1  # settings not recorded
+    assert not o2.exists()
+    # the calibration manifest's common_settings can be reused as the record
+    assert cli_main(args + ["--settings", str(dataset)]) == 0
     assert o2.exists()
+    # or a plain mapping, with --setting overriding it
+    s = tmp_path / "settings.yaml"
+    s.write_text(yaml.safe_dump({k: v for k, v in SETTINGS.items()}))
+    assert cli_main(args + ["--settings", str(s), "--setting", "n_scans=2"]) == 0
     assert cli_main(["standards"]) == 0
+
+
+# --------------------------------------------------------------------------- regressions (code review)
+def test_disjoint_overlap_coverage_is_a_clear_error():
+    """Each scan reaching into the overlap, but not the same part of it, used to crash."""
+    rng = np.random.default_rng(8)
+    meas = {k: _meas(k, rng) for k in STANDARD_ORDER}
+    for key, keep in (("tryptophan", lambda w: w <= 380), ("alpha-NPO", lambda w: w >= 400)):
+        m = meas[key]
+        sel = keep(m.sample.wavelength)
+        meas[key] = replace(m, sample=Spectrum(m.sample.wavelength[sel], m.sample.intensity[sel], "s"),
+                            blank=Spectrum(m.blank.wavelength[sel], m.blank.intensity[sel], "b"))
+    with pytest.raises(CalibrationError, match="share only"):
+        build_correction_function(meas)
+
+
+@pytest.mark.parametrize("bad", [950, 200, "peak"])
+def test_bad_normalisation_is_rejected(cal, bad):
+    with pytest.raises(ValueError, match="normalise"):
+        build_correction_function(cal.measurements, normalise=bad)
+
+
+def test_normalise_at_wavelength(cal):
+    cfn = build_correction_function(cal.measurements, normalise=500)
+    assert cfn(500.0) == pytest.approx(1.0)
+
+
+def test_clipping_detection():
+    from fluorcal.validation import validate_measurement
+
+    wl = np.arange(400, 600.0)
+    st = AcquisitionSettings({"excitation_nm": 380})
+    smooth_low = np.round(20 * np.exp(-0.5 * ((wl - 500) / 30) ** 2))   # integer counts, ties at the top
+    rep = validate_measurement(Measurement.recorded_identically(Spectrum(wl, smooth_low), Spectrum(wl, 0 * wl), st))
+    assert not any("saturated" in w.message for w in rep.warnings)
+    rng = np.random.default_rng(0)
+    clipped = np.minimum(rng.poisson(1e6 * np.exp(-0.5 * ((wl - 500) / 30) ** 2)), 9e5).astype(float)
+    rep = validate_measurement(Measurement.recorded_identically(Spectrum(wl, clipped), Spectrum(wl, 0 * wl + 50), st))
+    assert any("saturated" in w.message for w in rep.warnings)
+
+
+def test_reader_restart_in_any_column(tmp_path):
+    p = tmp_path / "two_scans.csv"
+    rows = [(300, 1), (301, 2), (302, 3), (303, 4), (300, 5), (301, 6)]
+    p.write_text("a,b,x,y\n" + "".join(f"0,0,{w},{i}\n" for w, i in rows))
+    sp = read_spectrum(p, wavelength_column=2, intensity_column=3)
+    assert np.allclose(sp.wavelength, [300, 301, 302, 303])
+
+
+def test_integer_settings_accept_float_strings():
+    assert AcquisitionSettings({"n_scans": "2.0"}).get("n_scans") == 2
+
+
+def test_oversized_smoothing_window_does_not_crash(cal):
+    cfs = build_correction_function(cal.measurements, smooth_window_nm=5000)
+    assert np.all(np.isfinite(cfs.cf))
+
+
+def test_apply_with_no_overlap_reports_why(cf):
+    wl = np.arange(200, 300, 1.0)
+    m = Measurement.recorded_identically(Spectrum(wl, 100 + wl), Spectrum(wl, 0 * wl + 10),
+                                         {**SETTINGS, "excitation_nm": 190})
+    with pytest.raises(CalibrationError, match="Fewer than 3 points"):
+        apply_correction(m, cf, crop=True)
+
+
+def test_corrected_csv_rows_are_consistent(tmp_path, dataset, cf):
+    import csv
+
+    d = dataset.parent / "data"
+    m = Measurement.recorded_identically(read_spectrum(d / "unknown_sample.csv"),
+                                         read_spectrum(d / "unknown_blank_methanol.csv"),
+                                         {**SETTINGS, "excitation_nm": 400})
+    out = tmp_path / "corr.csv"
+    apply_correction(m, cf, crop=True).save(out)
+    rows = list(csv.DictReader(line for line in out.read_text().splitlines() if not line.startswith("#")))
+    for r in rows:
+        assert float(r["wavenumber_cm-1"]) == pytest.approx(1e7 / float(r["wavelength_nm"]), rel=1e-6)
+
+
+# --------------------------------------------------------------------------- absorption spectra
+def _std_set(seed=10, **overrides):
+    rng = np.random.default_rng(seed)
+    meas = {k: _meas(k, rng) for k in STANDARD_ORDER}
+    for k, fn in overrides.items():
+        meas[k] = fn(meas[k])
+    return meas
+
+
+def test_absorption_is_mandatory_for_standards():
+    meas = _std_set(DCM=lambda m: replace(m, absorption=None))
+    with pytest.raises(CalibrationError, match="No absorption spectra"):
+        build_correction_function(meas)
+    with pytest.raises(fluorcal.MissingAbsorptionError):
+        Absorption(Spectrum(np.arange(10.0), np.ones(10)), None)
+
+
+def test_absorbance_read_from_spectra(cf):
+    a = cf.metadata["absorbance_at_excitation"]
+    assert set(a) == set(STANDARD_ORDER)
+    for v in a.values():
+        assert v == pytest.approx(0.04, abs=0.003)
+
+
+@pytest.mark.parametrize("a_ex,expect", [(0.12, "> 0.1"), (0.07, "paper used")])
+def test_high_absorbance_warns(a_ex, expect):
+    meas = _std_set(TPB=lambda m: replace(m, absorption=_absorption("TPB", np.random.default_rng(0), a_ex)))
+    cfx = build_correction_function(meas)
+    assert any(expect in w.message and w.subject == "TPB" for w in cfx.report.warnings)
+
+
+def test_absorption_must_cover_excitation():
+    def cut(m):
+        a = m.absorption
+        sel = a.sample.wavelength >= 300
+        return replace(m, absorption=Absorption(Spectrum(a.sample.wavelength[sel], a.sample.intensity[sel]),
+                                                Spectrum(a.blank.wavelength[sel], a.blank.intensity[sel])))
+    with pytest.raises(CalibrationError, match="do not include the excitation"):
+        build_correction_function(_std_set(tryptophan=cut))
+
+
+def test_absorption_grids_must_match():
+    def mismatch(m):
+        a = m.absorption
+        return replace(m, absorption=Absorption(a.sample, Spectrum(a.blank.wavelength[:-3], a.blank.intensity[:-3])))
+    with pytest.raises(CalibrationError, match="Absorption spectra"):
+        build_correction_function(_std_set(DCM=mismatch))
+
+
+def test_swapped_absorption_files_are_an_error():
+    swap = lambda m: replace(m, absorption=Absorption(m.absorption.blank, m.absorption.sample))  # noqa: E731
+    with pytest.raises(CalibrationError, match="swapped"):
+        build_correction_function(_std_set(DCM=swap))
+
+
+def test_self_absorption_warns():
+    def absorbing(m):
+        a = m.absorption
+        extra = 0.06 * np.exp(-0.5 * ((a.sample.wavelength - 520) / 15) ** 2)  # inside C153's emission
+        return replace(m, absorption=Absorption(Spectrum(a.sample.wavelength, a.sample.intensity + extra),
+                                                a.blank))
+    cfx = build_correction_function(_std_set(coumarin153=absorbing))
+    assert any("self-absorption" in w.message and w.subject == "coumarin153" for w in cfx.report.warnings)
+
+
+def test_manifest_requires_absorption(dataset):
+    doc = yaml.safe_load(dataset.read_text())
+    del doc["standards"]["TPB"]["absorption"]
+    p = dataset.parent / "no_abs.yaml"
+    p.write_text(yaml.safe_dump(doc))
+    with pytest.raises(fluorcal.MissingAbsorptionError):
+        load_manifest(p)
+    doc = yaml.safe_load(dataset.read_text())
+    del doc["standards"]["TPB"]["absorption"]["blank"]
+    p.write_text(yaml.safe_dump(doc))
+    with pytest.raises(fluorcal.MissingAbsorptionError, match="absorption blank"):
+        load_manifest(p)
+    doc = yaml.safe_load(dataset.read_text())
+    doc["standards"]["TPB"]["absorbance_at_excitation"] = 0.04
+    p.write_text(yaml.safe_dump(doc))
+    with pytest.raises(ValueError, match="no longer used"):
+        load_manifest(p)
+
+
+def test_apply_with_optional_absorption(dataset, cf, tmp_path):
+    d = dataset.parent / "data"
+    out = tmp_path / "u.csv"
+    args = ["apply", "--cf", str(tmp_path / "cf.csv"), "--sample", str(d / "unknown_sample.csv"),
+            "--blank", str(d / "unknown_blank_methanol.csv"), "--excitation", "400", "--crop", "-o", str(out),
+            "--settings", str(dataset)]
+    cf.save(tmp_path / "cf.csv")
+    assert cli_main(args + ["--abs-sample", str(d / "unknown_absorption.csv")]) == 2  # solvent missing
+    assert cli_main(args + ["--abs-sample", str(d / "unknown_absorption.csv"),
+                            "--abs-blank", str(d / "unknown_absorption_blank_methanol.csv")]) == 0
+    assert out.exists()
+
+
+def test_excitation_bandpass_may_differ_between_standards():
+    """Only the response-defining (emission-side) settings must be shared by all standards."""
+    def narrower(m):
+        s = {**m.sample_settings.values, "excitation_slit_nm": 1.0, "integration_time_s": 2.0, "n_scans": 3}
+        return replace(m, sample_settings=AcquisitionSettings(s), blank_settings=AcquisitionSettings(dict(s)))
+    cfx = build_correction_function(_std_set(TPB=narrower, LDS751=narrower))
+    assert not any("excitation_slit_nm" in i.message or "integration_time" in i.message for i in cfx.report.issues)
+
+
+# --------------------------------------------------------------------------- review 2
+def test_saved_cf_keeps_n_standards(cf, tmp_path):
+    cf.save(tmp_path / "cf.csv")
+    back = fluorcal.CorrectionFunction.load(tmp_path / "cf.csv")
+    assert np.array_equal(back.n_contributing, cf.n_contributing)
+    assert back.n_contributing.max() == 3  # e.g. 556-570 nm: TPB, coumarin 153 and DCM
+
+
+def test_input_mistakes_give_clear_errors(dataset, tmp_path):
+    with pytest.raises(ValueError, match="grid_step_nm"):
+        build_correction_function(load_manifest(dataset).measurements, grid_step_nm=0)
+    with pytest.raises(ValueError, match="'n_scans' must be a number"):
+        AcquisitionSettings({"n_scans": "two"})
+    d = dataset.parent / "data"
+    assert cli_main(["apply", "--cf", "x.csv", "--sample", str(d / "unknown_sample.csv"),
+                     "--blank", str(d / "unknown_blank_methanol.csv"), "--excitation", "400",
+                     "--setting", "n_scans"]) == 1
+
+
+def test_manifest_records_resolved_paths(dataset):
+    cal = load_manifest(dataset)
+    assert set(cal.files) == set(STANDARD_ORDER)
+    for paths in cal.files.values():
+        assert set(paths) == {"sample", "blank", "abs_sample", "abs_blank"}
+        assert all(p.is_file() for p in paths.values())

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import sys
 from pathlib import Path
+
+from .spectrum import REQUIRED_SETTINGS
 
 
 def _cmd_standards(args) -> int:
@@ -15,7 +18,9 @@ def _cmd_standards(args) -> int:
     for s in all_standards():
         lo, hi = s.useful_range_nm
         print(f"{s.key:<12} {s.solvent:<12} {s.excitation_nm:>7g} {f'{lo:g}-{hi:g}':>19} {s.peak_nm:>8g}  {s.cas}")
-    print("\nPrepare each at OD 0.04 +/- 0.01 at λex (1 cm). Record a solvent blank for EVERY standard.")
+    print("\nPrepare each at OD 0.04 +/- 0.01 at λex (1 cm). For EVERY standard record four spectra:\n"
+          "fluorescence of the solution and of the pure solvent (same settings), and absorption\n"
+          "of the solution and of the pure solvent (same cuvette).")
     return 0
 
 
@@ -54,8 +59,7 @@ def _cmd_build(args) -> int:
         opts["noise_model"] = "empirical"
     if args.partial:
         opts["require_all"] = False
-    allowed = {"noise_model", "grid_step_nm", "normalise", "smooth_window_nm",
-               "max_linear_signal", "overlap_warn", "require_all"}
+    allowed = set(inspect.signature(build_correction_function).parameters) - {"measurements", "instrument"}
     unknown = set(opts) - allowed
     if unknown:
         print(f"Unknown option(s) in manifest: {', '.join(sorted(unknown))}", file=sys.stderr)
@@ -88,18 +92,31 @@ def _cmd_apply(args) -> int:
     from .correction import CorrectionFunction, apply_correction
     from .io import read_spectrum
     from .plotting import plot_corrected
-    from .spectrum import AcquisitionSettings, Measurement
+    from .spectrum import Absorption, Measurement
     from .validation import CalibrationError
 
+    if bool(args.abs_sample) != bool(args.abs_blank):
+        print("fluorcal: error: give both --abs-sample and --abs-blank (the solvent's absorption "
+              "spectrum), or neither", file=sys.stderr)
+        return 2
     cf = CorrectionFunction.load(args.cf)
     load = dict(wavelength_column=args.wavelength_column, intensity_column=args.intensity_column)
-    settings = {"excitation_nm": args.excitation}
+    settings = {}
+    if args.settings:
+        import yaml
+        doc = yaml.safe_load(Path(args.settings).read_text()) or {}
+        settings.update(doc.get("common_settings", doc) if isinstance(doc, dict) else {})
+    settings["excitation_nm"] = args.excitation
     for kv in args.setting or []:
+        if "=" not in kv:
+            raise ValueError(f"--setting expects KEY=VALUE, got {kv!r}")
         k, v = kv.split("=", 1)
         settings[k.strip()] = v.strip()
-    m = Measurement(sample=read_spectrum(args.sample, **load), blank=read_spectrum(args.blank, **load),
-                    sample_settings=AcquisitionSettings(settings),
-                    blank_settings=AcquisitionSettings(settings), name=Path(args.sample).stem)
+    absorption = None
+    if args.abs_sample:
+        absorption = Absorption(read_spectrum(args.abs_sample), read_spectrum(args.abs_blank))
+    m = Measurement.recorded_identically(read_spectrum(args.sample, **load), read_spectrum(args.blank, **load),
+                                         settings, absorption=absorption, name=Path(args.sample).stem)
     try:
         res = apply_correction(m, cf, crop=args.crop)
     except CalibrationError as exc:
@@ -149,10 +166,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--sample", required=True)
     s.add_argument("--blank", required=True, help="solvent blank recorded with identical settings")
     s.add_argument("--excitation", type=float, required=True, help="excitation wavelength (nm)")
+    s.add_argument("--settings", metavar="FILE.yaml",
+                   help="how the sample and blank were recorded: a YAML mapping of settings, or a "
+                        "manifest whose common_settings apply (all of: " + ", ".join(
+                            k for k in REQUIRED_SETTINGS if k != "excitation_nm") + ")")
     s.add_argument("--setting", action="append", metavar="KEY=VALUE",
-                   help="acquisition setting shared by sample and blank, e.g. emission_slit_nm=2 (repeatable)")
+                   help="acquisition setting shared by sample and blank, e.g. emission_slit_nm=2 "
+                        "(repeatable; overrides --settings)")
     s.add_argument("--wavelength-column", type=int, default=0)
     s.add_argument("--intensity-column", type=int, default=1)
+    s.add_argument("--abs-sample", help="optional: absorption spectrum of the solution (checks A(λex) "
+                   "and self-absorption)")
+    s.add_argument("--abs-blank", help="absorption spectrum of the pure solvent (required with --abs-sample)")
     s.add_argument("--crop", action="store_true", help="drop points outside the correction function's range")
     s.add_argument("-o", "--output")
     s.set_defaults(func=_cmd_apply)

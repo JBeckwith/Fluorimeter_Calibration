@@ -3,9 +3,11 @@
 The central rule of this package is that **every fluorescence spectrum comes with a
 solvent blank recorded in exactly the same way** (same excitation wavelength, slits,
 integration time, number of scans, detector settings, polarisers, scan range and step).
-:class:`Measurement` cannot be constructed without a blank, and
-:func:`compare_settings` / :func:`check_same_grid` are what the validation layer uses
-to enforce "the same way".
+:class:`Measurement` cannot be constructed without a blank, and the blank must share
+the sample's wavelength grid (:func:`check_same_grid`). Instrument files rarely record
+the acquisition settings, so the user must enter them (:data:`REQUIRED_SETTINGS`) for
+the sample and the blank, and they must agree (:func:`compare_settings`); the GUI also
+asks the user to confirm that each blank was measured like its solution.
 """
 
 from __future__ import annotations
@@ -20,16 +22,23 @@ __all__ = [
     "Spectrum",
     "AcquisitionSettings",
     "Measurement",
+    "Absorption",
     "MissingBlankError",
+    "MissingAbsorptionError",
     "GridMismatchError",
     "compare_settings",
     "check_same_grid",
     "SETTINGS_FIELDS",
+    "REQUIRED_SETTINGS",
 ]
 
 
 class MissingBlankError(ValueError):
     """Raised when a fluorescence spectrum is supplied without its solvent blank."""
+
+
+class MissingAbsorptionError(ValueError):
+    """Raised when a standard is supplied without its absorption spectra."""
 
 
 class GridMismatchError(ValueError):
@@ -86,6 +95,10 @@ class Spectrum:
                         source=f"{self.label} - {other.label}")
 
 
+_SAME_GRID_ADVICE = ("A blank (pure solvent) must be scanned over the same range, with the same step, "
+                     "as its solution.")
+
+
 def check_same_grid(a: Spectrum, b: Spectrum, rtol: float = 1e-3) -> None:
     """Raise :class:`GridMismatchError` unless ``a`` and ``b`` share a wavelength grid.
 
@@ -95,15 +108,14 @@ def check_same_grid(a: Spectrum, b: Spectrum, rtol: float = 1e-3) -> None:
     if len(a) != len(b):
         raise GridMismatchError(
             f"'{a.label}' has {len(a)} points ({a.range[0]:g}-{a.range[1]:g} nm) but "
-            f"'{b.label}' has {len(b)} points ({b.range[0]:g}-{b.range[1]:g} nm). "
-            "The blank must be scanned over the same range with the same step as the sample."
+            f"'{b.label}' has {len(b)} points ({b.range[0]:g}-{b.range[1]:g} nm). " + _SAME_GRID_ADVICE
         )
     tol = rtol * max(a.step, 1e-12)
     worst = float(np.max(np.abs(a.wavelength - b.wavelength)))
     if worst > tol:
         raise GridMismatchError(
             f"'{a.label}' and '{b.label}' wavelength axes differ by up to {worst:.3g} nm. "
-            "The blank must be scanned over the same range with the same step as the sample."
+            + _SAME_GRID_ADVICE
         )
 
 
@@ -124,6 +136,23 @@ SETTINGS_FIELDS: dict[str, tuple[type, str]] = {
     "intensity_units": (str, "Units of the intensity column, e.g. 'cps', 'counts', 'a.u.'"),
 }
 
+#: Settings that must be recorded for every fluorescence spectrum and its blank. The
+#: instrument files rarely contain them, so the user enters them (manifest or GUI).
+REQUIRED_SETTINGS = (
+    "excitation_nm",
+    "excitation_slit_nm",
+    "emission_slit_nm",
+    "integration_time_s",
+    "n_scans",
+    "intensity_units",
+    "signal_mode",
+    "excitation_polariser",
+    "emission_polariser",
+)
+# ``instrument_emission_correction`` is not in this list: its only valid value is "off".
+# If it is recorded as on, that is an error; the GUI has the user confirm it was off
+# (with "measured the same way?") and then records "off".
+
 #: Settings that change the *shape* of the instrument response, so must be identical
 #: for all six standards and for any spectrum later corrected with the result.
 RESPONSE_DEFINING_FIELDS = (
@@ -137,13 +166,17 @@ RESPONSE_DEFINING_FIELDS = (
 
 
 def _normalise_value(key: str, value: Any) -> Any:
+    """Convert a setting to its declared type (see SETTINGS_FIELDS); unknown keys are kept as given."""
     if value is None:
         return None
     typ = SETTINGS_FIELDS.get(key, (None,))[0]
-    if typ is float:
-        return float(value)
-    if typ is int:
-        return int(value)
+    try:
+        if typ is float:
+            return float(value)
+        if typ is int:
+            return int(float(value))  # accept "2" and "2.0"
+    except (TypeError, ValueError):
+        raise ValueError(f"Setting '{key}' must be a number, not {value!r}") from None
     if isinstance(value, bool):  # YAML turns 'off' into False
         return "on" if value else "off"
     if typ is str:
@@ -153,7 +186,10 @@ def _normalise_value(key: str, value: Any) -> Any:
 
 @dataclass
 class AcquisitionSettings:
-    """How a spectrum was recorded. Unknown keys are kept in ``extra`` and compared too."""
+    """How a spectrum was recorded: a mapping of setting name -> value.
+
+    Known settings (:data:`SETTINGS_FIELDS`) are converted to their type; unknown keys are
+    kept as given, and compared between sample and blank like the others."""
 
     values: dict[str, Any] = field(default_factory=dict)
 
@@ -194,9 +230,6 @@ class AcquisitionSettings:
             return float(t) * float(n)
         return None
 
-    def as_dict(self) -> dict[str, Any]:
-        return dict(self.values)
-
 
 def compare_settings(a: AcquisitionSettings, b: AcquisitionSettings,
                      keys=None, rtol: float = 1e-6) -> list[str]:
@@ -223,6 +256,38 @@ def compare_settings(a: AcquisitionSettings, b: AcquisitionSettings,
 
 
 @dataclass
+class Absorption:
+    """Absorption spectra of the solution and of its pure solvent (the absorption blank).
+
+    Both must be recorded in the same cuvette with the same spectrophotometer settings,
+    so they share a wavelength grid. Values are absorbance (optical density) for the
+    cuvette used for the fluorescence (normally 10 mm).
+    """
+
+    sample: Spectrum
+    blank: Spectrum | None
+
+    def __post_init__(self):
+        if self.blank is None:
+            raise MissingAbsorptionError(
+                f"{self.sample.label}: no solvent absorption spectrum supplied. The solution's "
+                "absorption spectrum must be accompanied by one of the pure solvent, recorded in "
+                "the same cuvette with the same settings.")
+
+    def net(self) -> Spectrum:
+        """Solvent-subtracted absorbance, after checking the grids match."""
+        net = self.sample - self.blank
+        net.source = f"{self.sample.label} (solvent-subtracted absorbance)"
+        return net
+
+    def at(self, wavelength_nm) -> np.ndarray:
+        """Solvent-subtracted absorbance at ``wavelength_nm``; NaN outside the scan."""
+        net = self.net()
+        return np.interp(np.asarray(wavelength_nm, dtype=float), net.wavelength, net.intensity,
+                         left=np.nan, right=np.nan)
+
+
+@dataclass
 class Measurement:
     """A fluorescence spectrum and its solvent blank, with the settings of each.
 
@@ -232,10 +297,12 @@ class Measurement:
         The spectrum of the fluorophore solution and of the pure solvent (same cuvette
         type, same settings). ``blank`` is mandatory.
     sample_settings, blank_settings
-        How each was recorded. If ``blank_settings`` is omitted it is **not** assumed to
-        equal ``sample_settings``; validation will flag every setting as unconfirmed.
-    absorbance_at_excitation
-        Optional absorbance (OD, 1 cm) of the sample at the excitation wavelength.
+        How each was recorded. Every key in :data:`REQUIRED_SETTINGS` must be given for
+        both, with the same values. ``blank_settings`` is **not** assumed to equal
+        ``sample_settings``; use :meth:`recorded_identically` when one set describes both.
+    absorption
+        Absorption spectra of the solution and of its solvent (:class:`Absorption`).
+        Required for the standards; optional for spectra that are only being corrected.
     name
         Free-text label (e.g. the standard key or the sample name).
     """
@@ -244,7 +311,7 @@ class Measurement:
     blank: Spectrum | None
     sample_settings: AcquisitionSettings = field(default_factory=AcquisitionSettings)
     blank_settings: AcquisitionSettings = field(default_factory=AcquisitionSettings)
-    absorbance_at_excitation: float | None = None
+    absorption: Absorption | None = None
     name: str = ""
 
     def __post_init__(self):
@@ -259,12 +326,30 @@ class Measurement:
         if not isinstance(self.blank_settings, AcquisitionSettings):
             self.blank_settings = AcquisitionSettings(dict(self.blank_settings or {}))
 
+    @classmethod
+    def recorded_identically(cls, sample: Spectrum, blank: Spectrum, settings, **kwargs) -> "Measurement":
+        """A sample and blank that the user confirms were recorded with the same ``settings``.
+
+        Used by the GUI and command line, where the settings are entered once for both.
+        """
+        settings = settings if isinstance(settings, AcquisitionSettings) else AcquisitionSettings(dict(settings))
+        return cls(sample, blank, settings, AcquisitionSettings(dict(settings.values)), **kwargs)
+
     def settings_differences(self) -> list[str]:
         return compare_settings(self.sample_settings, self.blank_settings)
 
+    @property
+    def absorbance_at_excitation(self) -> float | None:
+        """Solvent-subtracted absorbance at the recorded excitation wavelength, from the
+        absorption spectra; None if either is missing or λex is outside the scan."""
+        lx = self.sample_settings.excitation_nm
+        if self.absorption is None or lx is None:
+            return None
+        a = float(self.absorption.at(lx))
+        return None if np.isnan(a) else a
+
     def net(self) -> Spectrum:
         """Blank-subtracted spectrum (sample - blank), after checking the grids match."""
-        check_same_grid(self.sample, self.blank)
-        return Spectrum(self.sample.wavelength.copy(),
-                        self.sample.intensity - self.blank.intensity,
-                        source=f"{self.name or self.sample.label} (blank-subtracted)")
+        net = self.sample - self.blank
+        net.source = f"{self.name or self.sample.label} (blank-subtracted)"
+        return net

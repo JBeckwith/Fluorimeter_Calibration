@@ -31,11 +31,13 @@ def _split(line: str, delimiter: str | None) -> list[str]:
 
 
 def _detect_delimiter(lines: list[str]) -> str | None:
+    """The first of tab, comma, semicolon that splits most lines into >= 2 numbers;
+    ``None`` (whitespace) otherwise."""
     for d in ("\t", ",", ";"):
-        n_ok = sum(1 for ln in lines if len(_split(ln, d)) >= 2 and _numeric_prefix(_split(ln, d)) >= 2)
+        n_ok = sum(1 for ln in lines if _numeric_prefix(_split(ln, d)) >= 2)
         if n_ok >= max(3, len(lines) // 2):
             return d
-    return None  # whitespace
+    return None
 
 
 def _numeric_prefix(tokens: list[str]) -> int:
@@ -95,10 +97,11 @@ def read_spectrum(path: str | Path, wavelength_column: int = 0, intensity_column
         x = 1e7 / x
     elif wavelength_unit != "nm":
         raise ValueError(f"wavelength_unit must be 'nm' or 'cm-1', not {wavelength_unit!r}")
-    # A Cary-style file may hold repeated scans: keep the first contiguous block only
-    # if the wavelength axis restarts.
-    restart = np.where(np.diff(x) * np.sign(x[-1] - x[0] or 1) < 0)[0]
-    if restart.size and wavelength_column == 0:
+    # A file may hold repeated scans one after another: if the wavelength axis turns
+    # back, keep only the first scan.
+    direction = np.sign(x[1] - x[0]) or 1.0
+    restart = np.flatnonzero(np.diff(x) * direction < 0)
+    if restart.size:
         x, y = x[: restart[0] + 1], y[: restart[0] + 1]
     return Spectrum(x, y, source=path.name)
 
@@ -120,9 +123,9 @@ def write_spectrum(path: str | Path, columns: dict[str, np.ndarray], header: lis
 def read_correction_function(path: str | Path):
     """Read a correction-function CSV written by this package (or any 2-column file).
 
-    Returns ``(wavelength, cf, cf_sigma, metadata)``; ``cf_sigma`` is ``None`` if the
-    file has no uncertainty column. ``metadata`` holds ``key: value`` pairs found in
-    the ``#`` header lines.
+    Returns ``(wavelength, cf, cf_sigma, n_standards, metadata)``; ``cf_sigma`` and
+    ``n_standards`` are ``None`` if the file lacks those columns. ``metadata`` holds
+    ``key: value`` pairs found in the ``#`` header lines.
     """
     path = Path(path)
     meta: dict[str, str] = {}
@@ -144,9 +147,11 @@ def read_correction_function(path: str | Path):
             i = names.index(name)
             return np.array([float(r[i]) if r[i].strip() else np.nan for r in rows])
 
+        def optional(name):
+            return col(name)[order] if name in names else None
+
         wl, cf = col("wavelength_nm"), col("correction_factor")
-        sigma = col("uncertainty") if "uncertainty" in names else None
         order = np.argsort(wl)
-        return wl[order], cf[order], None if sigma is None else sigma[order], meta
+        return wl[order], cf[order], optional("uncertainty"), optional("n_standards"), meta
     sp = read_spectrum(path)
-    return sp.wavelength, sp.intensity, None, meta
+    return sp.wavelength, sp.intensity, None, None, meta

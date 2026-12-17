@@ -9,12 +9,18 @@ fluorimeter's emission correction function. It follows Gardecki & Maroncelli,
 > 1. **Every standard is measured**: all six, in one session, with the same
 >    instrument configuration.
 > 2. **Every fluorescence spectrum has its own solvent blank, measured the same
->    way**: the pure solvent, in the same type of cuvette, with *identical* excitation
+>    way**: the pure solvent, in the same cuvette, with *identical* excitation
 >    wavelength, slits, integration time, number of scans, detector voltage,
 >    polarisers, scan range and wavelength step.
+> 3. **Every standard solution has an absorption spectrum, and so does its pure
+>    solvent**, recorded in the same cuvette with the same spectrophotometer settings.
+>    These files are supplied to `fluorcal` together with the fluorescence spectra.
+> 4. **The settings are written down** for every spectrum (log sheet, section 5) and
+>    entered in `fluorcal`. Most instruments do not store them in the exported file.
 >
-> If a blank is missing, covers a different wavelength range, or was recorded with
-> different settings, `fluorcal` will refuse to build the correction function.
+> If a blank or an absorption spectrum is missing, a blank covers a different wavelength
+> range, or the recorded settings are missing or differ, `fluorcal` will refuse to build
+> the correction function.
 
 ---
 
@@ -54,9 +60,12 @@ You will also need:
 
 * the highest-purity compounds available (the paper used ≥ 99 %, as received);
 * HPLC- or spectroscopic-grade methanol and cyclohexane, and ultrapure water;
-* **UV-grade quartz 10 mm cuvettes** (tryptophan is excited at 265 nm and emits
-  down to 310 nm). Ideally use one cuvette per solvent and keep it for that solvent;
-* a UV-Vis spectrophotometer to set the concentrations.
+* a **UV-grade quartz 10 mm fluorescence cuvette** (tryptophan is excited at 265 nm and
+  emits down to 310 nm). One is enough: for each standard, record the solvent blank and
+  then the standard solution **in the same cuvette** (section 4), cleaning it thoroughly
+  before moving on to the next standard;
+* a UV-Vis spectrophotometer, to set the concentrations and to record the absorption
+  spectra (solution and solvent) that `fluorcal` requires.
 
 `fluorcal standards` prints this table.
 
@@ -65,12 +74,21 @@ You will also need:
 ## 2. Prepare the solutions (same day as the measurement)
 
 1. Make a concentrated stock of each standard in its solvent (≈10⁻⁴–10⁻³ M).
-2. Dilute until the **absorbance at λex is 0.04 ± 0.01** (1 cm path, measured against
-   a solvent baseline). Write the value down: `fluorcal` will ask for it.
-   Above 0.05 the inner-filter effect and self-absorption start to distort the
-   spectrum.
-3. Prepare the solutions **immediately before use**. Work at 23 ± 2 °C.
-4. These dyes are strongly fluorescent and their spectra overlap. Cross-contamination
+2. Dilute until the **absorbance at λex is 0.04 ± 0.01** (1 cm path). Above 0.05 the
+   inner-filter effect and self-absorption start to distort the spectrum.
+3. **Record an absorption spectrum of every standard solution *and* of its pure solvent**
+   (the absorption blank). These are a required input: you give both files to
+   `fluorcal`, alongside the fluorescence spectra (four files per standard).
+   * Use the same cuvette for both: the solvent first, then the solution. Use
+     identical spectrophotometer settings (bandwidth, step, scan speed, baseline).
+   * Scan **250–860 nm**, or at least from 10 nm below λex to 10 nm beyond the end of
+     the standard's Table III range (the recommended ranges are in section 4).
+   * Export each as text/CSV: a wavelength column and an absorbance column.
+   * Do not subtract them yourself; `fluorcal` does it. It then reads the absorbance at
+     λex (it must be 0.04 ± 0.01) and checks that the solution does not absorb within
+     its own emission range (self-absorption). The files also document the concentration.
+4. Prepare the solutions **immediately before use**. Work at 23 ± 2 °C.
+5. These dyes are strongly fluorescent and their spectra overlap. Cross-contamination
    biases the splice, so use clean glassware and pipette tips for each dye.
 
 ---
@@ -92,9 +110,9 @@ You will also need:
    polarisers (none, or magic angle) and signal channel. The correction function
    only applies to spectra recorded with this configuration. The paper used 2 nm
    bandpass on both monochromators, right-angle geometry, no polarisers and S/R mode.
-5. Excitation bandpass and integration time may differ *between* standards, because
-   they only change the overall scale. Within one standard, the blank must use exactly
-   the sample's values.
+5. Excitation bandpass, integration time and number of scans may differ *between*
+   standards, because they only change the overall scale (the excitation wavelength
+   differs anyway). Within one standard, the blank must use exactly the sample's values.
 
 ---
 
@@ -108,24 +126,26 @@ For **each** of the six standards:
 | 2 | Empty, rinse with the standard solution, fill with the standard solution. | |
 | 3 | Record the **sample** with **exactly the same settings** (λex, both slits, integration time, number of scans, detector voltage, polarisers, range, step). Don't touch anything in between. | So that `sample − blank` removes everything except the dye's fluorescence. |
 | 4 | Export both as text/CSV (wavelength column + intensity column). | |
-| 5 | Note the settings on the log sheet (below). | `fluorcal` compares the sample's and blank's settings. |
+| 5 | Note the settings on the log sheet (below). | You must enter them in `fluorcal`, which compares the sample's and the blank's. The instrument's export files usually don't contain them. |
+| 6 | Make sure you have the absorption spectra of this solution and of its solvent (section 2, step 3). | `fluorcal` will not build without them. |
 
 **Recommended scan ranges** (emission; step 1 nm, never more than 2 nm):
 
-| Standard | λex | Scan (nm) | Solvent Raman band in the blank (nm) |
-|---|---|---|---|
-| Tryptophan | 265 | 285–470 | ≈ 291 (water, 3400 cm⁻¹) |
-| α-NPO | 315 | 330–540 | ≈ 346 |
-| TPB | 340 | 360–620 | ≈ 377 |
-| Coumarin 153 | 400 | 440–720 | ≈ 452 |
-| DCM | 460 | 510–790 | ≈ 530 |
-| LDS 751 | 550 | 590–860 | ≈ 655 |
+| Standard | λex | Emission scan (nm) | Absorption scan, at least (nm) | Solvent Raman band in the blank (nm) |
+|---|---|---|---|---|
+| Tryptophan | 265 | 280–470 | 255–440 | ≈ 291 (water, 3400 cm⁻¹) |
+| α-NPO | 315 | 330–540 | 305–500 | ≈ 346 |
+| TPB | 340 | 360–620 | 330–580 | ≈ 377 |
+| Coumarin 153 | 400 | 440–720 | 390–690 | ≈ 452 |
+| DCM | 460 | 510–790 | 450–750 | ≈ 530 |
+| LDS 751 | 550 | 590–860 | 540–855 | ≈ 655 |
 
 At the very least, each scan must cover the standard's Table III range: `fluorcal`
 needs the overlaps with the neighbouring standards to splice them. Don't scan
 beyond ≈ 2 × λex − 20 nm, where second-order diffracted excitation light appears.
-If the Raman band is inside your scan, `fluorcal` uses it to check that the blank
-really was excited at the stated wavelength.
+The solvent's Raman band appears in both the blank and the sample, and is removed when
+the blank is subtracted. Its position is a quick way to check, by eye, that the stated
+excitation wavelength is right.
 
 **Signal level.** Keep the peak signal within the linear range of the detector (the
 paper: < 2 × 10⁶ cps for a photon-counting R928). If a standard is too bright, lower
@@ -142,9 +162,10 @@ straight away.
 
 | | Trp | α-NPO | TPB | C153 | DCM | LDS 751 |
 |---|---|---|---|---|---|---|
-| Sample file | | | | | | |
-| Blank file | | | | | | |
-| Absorbance at λex | | | | | | |
+| Fluorescence file: solution | | | | | | |
+| Fluorescence file: solvent blank | | | | | | |
+| Absorption file: solution | | | | | | |
+| Absorption file: solvent | | | | | | |
 | λex (nm) | 265 | 315 | 340 | 400 | 460 | 550 |
 | Excitation bandpass (nm) | | | | | | |
 | Emission bandpass (nm) | (same for all) | | | | | |
@@ -154,7 +175,9 @@ straight away.
 | Signal channel | (same for all, uncorrected) | | | | | |
 | Polarisers ex / em | (same for all) | | | | | |
 | Scan range / step | | | | | | |
-| Blank recorded with identical settings? ✔ | | | | | | |
+| Intensity units (cps / counts) | | | | | | |
+| Instrument emission correction | off | off | off | off | off | off |
+| Blanks recorded with identical settings? ✔ | | | | | | |
 
 Also record the instrument, its serial number, the date, the operator, the
 temperature and any lamp or detector changes since the last calibration.
