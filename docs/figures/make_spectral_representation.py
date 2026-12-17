@@ -10,8 +10,8 @@ photons per nm) in three representations, all plotted against wavenumber:
 See Angulo, Grampp & Rosspeintner, Spectrochim. Acta A 65, 727-731 (2006).
 
 Run:  python docs/figures/make_spectral_representation.py
-Helvetica is used if installed, otherwise a metric-compatible clone (Nimbus Sans,
-TeX Gyre Heros) or Arial.
+Arial is used if installed, otherwise Helvetica or a metric-compatible clone (Nimbus Sans,
+TeX Gyre Heros, Liberation Sans).
 """
 
 from pathlib import Path
@@ -26,7 +26,7 @@ from matplotlib import font_manager
 import fluorcal
 
 OUT = Path(__file__).with_name("spectral_representation.png")
-_FONTS = ["Helvetica", "Nimbus Sans", "TeX Gyre Heros", "Arial", "Liberation Sans"]
+_FONTS = ["Arial", "Helvetica", "Nimbus Sans", "TeX Gyre Heros", "Liberation Sans"]
 
 
 def _set_font() -> str:
